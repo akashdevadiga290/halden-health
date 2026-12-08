@@ -7,8 +7,6 @@ export default defineConfig([
   ...nextTs,
   {
     rules: {
-      "react-hooks/set-state-in-effect": "warn",
-      "react-hooks/refs": "warn",
       "@typescript-eslint/no-unused-vars": [
         "error",
         {
@@ -25,7 +23,5 @@ export default defineConfig([
     "build/**",
     "next-env.d.ts",
     "*.config.js",
-    "check-env-variables.js",
-    "next-sitemap.js",
   ]),
 ])

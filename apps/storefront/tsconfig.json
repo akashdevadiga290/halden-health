@@ -1,12 +1,8 @@
 {
   "compilerOptions": {
-    "target": "ES2017",
-    "lib": [
-      "dom",
-      "dom.iterable",
-      "esnext"
-    ],
-    "allowJs": true,
+    "target": "ES2020",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": false,
     "skipLibCheck": true,
     "strict": true,
     "forceConsistentCasingInFileNames": true,
@@ -19,21 +15,7 @@
     "jsx": "react-jsx",
     "incremental": true,
     "paths": {
-      "@lib/*": [
-        "./src/lib/*"
-      ],
-      "@modules/*": [
-        "./src/modules/*"
-      ],
-      "@pages/*": [
-        "./src/pages/*"
-      ],
-      "types/*": [
-        "./src/types/*"
-      ],
-      "styles/*": [
-        "./src/styles/*"
-      ]
+      "@/*": ["./src/*"]
     },
     "plugins": [
       {
@@ -45,15 +27,8 @@
     "next-env.d.ts",
     "**/*.ts",
     "**/*.tsx",
-    "src/app/.well-known/**/*.ts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  "exclude": [
-    "node_modules",
-    ".next",
-    ".nyc_output",
-    "coverage",
-    "jest-coverage"
-  ]
+  "exclude": ["node_modules", ".next", "coverage"]
 }

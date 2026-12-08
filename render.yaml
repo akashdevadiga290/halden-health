@@ -1,0 +1,53 @@
+services:
+  - type: web
+    name: halden-health-backend
+    runtime: node
+    plan: free
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /health
+    buildFilter:
+      paths:
+        - apps/backend/**
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+    buildCommand: >-
+      corepack enable &&
+      pnpm install --frozen-lockfile &&
+      pnpm --filter @dtc/backend build &&
+      cd apps/backend/.medusa/server &&
+      pnpm install --prod --no-frozen-lockfile
+    startCommand: >-
+      cd apps/backend/.medusa/server &&
+      npx medusa db:migrate &&
+      npm run start
+    envVars:
+      - key: NODE_VERSION
+        value: "22.23.4"
+      - key: NODE_ENV
+        value: production
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=400
+      - key: MEDUSA_WORKER_MODE
+        value: shared
+      - key: DATABASE_SSL
+        value: "true"
+      - key: DISABLE_MEDUSA_ADMIN
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: COOKIE_SECRET
+        generateValue: true
+      - key: STORE_CORS
+        sync: false
+      - key: ADMIN_CORS
+        sync: false
+      - key: AUTH_CORS
+        sync: false
+      - key: MEDUSA_BACKEND_URL
+        sync: false

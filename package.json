@@ -13,16 +13,14 @@
     "test": "turbo test",
     "backend:seed": "turbo seed --filter=@dtc/backend",
     "backend:dev": "turbo dev --filter=@dtc/backend",
-    "storefront:dev": "turbo dev --filter=@dtc/storefront"
-  },
-  "pnpm": {
-    "overrides": {
-      "@types/react": "^19.3.0",
-      "@types/react-dom": "^19.3.0",
-      "tsconfig-paths": "^4.2.0"
-    }
+    "storefront:dev": "turbo dev --filter=@dtc/storefront",
+    "stack:up": "docker compose up -d",
+    "stack:down": "docker compose down",
+    "stack:reset": "docker compose down -v"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@medusajs/eslint-plugin": "2.23.2",
     "eslint": "^9.39.4",
     "jiti": "^2.7.0",

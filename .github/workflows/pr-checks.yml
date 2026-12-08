@@ -1,0 +1,55 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  pr-title:
+    name: Conventional PR Title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf "%s\n" "$PR_TITLE" | pnpm exec commitlint
+
+  verify:
+    name: Lint, Typecheck, Build, Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: Lint workspace
+        run: pnpm lint
+      - name: Typecheck backend
+        run: pnpm --filter @dtc/backend exec tsc --noEmit
+      - name: Typecheck storefront
+        run: pnpm --filter @dtc/storefront exec tsc --noEmit
+      - name: Build workspace
+        env:
+          MEDUSA_BACKEND_URL: http://localhost:9000
+          NEXT_PUBLIC_MEDUSA_BACKEND_URL: http://localhost:9000
+          NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: pk_ci_placeholder
+          NEXT_PUBLIC_SITE_URL: http://localhost:8000
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/halden_health
+          JWT_SECRET: ci_placeholder_jwt_secret
+          COOKIE_SECRET: ci_placeholder_cookie_secret
+        run: pnpm build
+      - name: Run storefront unit tests
+        run: pnpm --filter @dtc/storefront test

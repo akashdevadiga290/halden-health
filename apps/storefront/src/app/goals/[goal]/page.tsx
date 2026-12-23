@@ -4,7 +4,7 @@ import { GoalCollectionClient } from "@/components/goals/goal-collection-client"
 import { fetchGoalCollectionData } from "@/lib/goal-collection"
 import { HEALTH_GOALS } from "@/lib/goals"
 
-export const revalidate = 3600
+export const revalidate = 300
 
 /**
  * Declares all 8 primary health goal slugs for static route generation.

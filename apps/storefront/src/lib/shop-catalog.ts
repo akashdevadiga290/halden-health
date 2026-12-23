@@ -482,9 +482,103 @@ type MeiliCatalogProductHit = {
   in_stock?: boolean
 }
 
+type StoreProductImageRow = {
+  id?: string
+  handle?: string
+  thumbnail?: string | null
+  images?: Array<{ url?: string | null }> | null
+}
+
 /**
- * Fetches all published products from `/store/catalog/search` (with fallback to the
- * 40-product Halden Health snapshot when backend/Meilisearch is offline during build/dev).
+ * Checks whether a thumbnail URL is a live absolute HTTP(S) URL (e.g. Cloudflare R2).
+ */
+function isHttpImageUrl(value: string | null | undefined): value is string {
+  return Boolean(value && /^https?:\/\//i.test(value.trim()))
+}
+
+/**
+ * Fetches live product thumbnail URLs directly from Medusa `/store/products` so
+ * product cards always display real R2 images even if Meilisearch is unavailable or stale.
+ */
+async function fetchLiveStoreProductThumbnails(
+  backendUrl: string,
+  publishableKey: string
+): Promise<Map<string, { id?: string; thumbnail: string }>> {
+  const byHandle = new Map<string, { id?: string; thumbnail: string }>()
+  try {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 8000)
+    const res = await fetch(
+      `${backendUrl}/store/products?limit=60&fields=id,handle,thumbnail,images.url`,
+      {
+        headers: { "x-publishable-api-key": publishableKey },
+        next: { revalidate: 300 },
+        signal: controller.signal,
+      }
+    )
+    clearTimeout(timeout)
+    if (!res.ok) {
+      return byHandle
+    }
+
+    const payload = (await res.json()) as {
+      products?: StoreProductImageRow[]
+    }
+    const products = Array.isArray(payload.products) ? payload.products : []
+    for (const product of products) {
+      const handle = product.handle?.trim()
+      if (!handle) {
+        continue
+      }
+      const firstImage = product.images?.find((img) =>
+        isHttpImageUrl(img?.url)
+      )?.url
+      const liveThumb = isHttpImageUrl(product.thumbnail)
+        ? product.thumbnail.trim()
+        : firstImage?.trim() ?? ""
+      if (liveThumb) {
+        byHandle.set(handle, {
+          id: product.id,
+          thumbnail: liveThumb,
+        })
+      }
+    }
+  } catch {
+    // Keep empty map when backend is unreachable during offline build/dev
+  }
+  return byHandle
+}
+
+/**
+ * Merges live Medusa `/store/products` thumbnails onto fallback catalog entries so
+ * real R2 images still render if Meilisearch is unconfigured or out of sync.
+ */
+function mergeThumbnailsOntoCatalog(
+  items: ShopProductItem[],
+  liveThumbnails: Map<string, { id?: string; thumbnail: string }>
+): ShopProductItem[] {
+  if (liveThumbnails.size === 0) {
+    return items
+  }
+  return items.map((item) => {
+    if (isHttpImageUrl(item.thumbnail)) {
+      return item
+    }
+    const live = liveThumbnails.get(item.handle)
+    if (!live) {
+      return item
+    }
+    return {
+      ...item,
+      id: live.id || item.id,
+      thumbnail: live.thumbnail,
+    }
+  })
+}
+
+/**
+ * Fetches all published products from `/store/catalog/search`, falling back to live
+ * Medusa `/store/products` thumbnails whenever Meilisearch is unavailable, empty, or stale.
  */
 export async function fetchShopCatalog(): Promise<ShopProductItem[]> {
   const fallback = buildFallbackShopCatalog()
@@ -496,9 +590,10 @@ export async function fetchShopCatalog(): Promise<ShopProductItem[]> {
     return fallback
   }
 
+  let hits: MeiliCatalogProductHit[] = []
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 2200)
+    const timeout = setTimeout(() => controller.abort(), 8000)
     const res = await fetch(
       `${backendUrl}/store/catalog/search?q=&limit=50`,
       {
@@ -509,91 +604,104 @@ export async function fetchShopCatalog(): Promise<ShopProductItem[]> {
     )
     clearTimeout(timeout)
 
-    if (!res.ok) {
-      return fallback
-    }
-
-    const payload = (await res.json()) as {
-      products?: MeiliCatalogProductHit[] | { hits?: MeiliCatalogProductHit[] }
-    }
-    const hits = Array.isArray(payload.products)
-      ? payload.products
-      : Array.isArray(payload.products?.hits)
-        ? payload.products.hits
-        : []
-    if (hits.length === 0) {
-      return fallback
-    }
-
-    return hits.map((hit, idx) => {
-      const fb = fallbackByHandle.get(hit.handle)
-      const primaryGoal = resolveHealthGoal(hit.goal_slugs?.[0] ?? fb?.goalSlug ?? "sleep")
-      const grade: ShopGrade =
-        hit.evidence_grade === "A" ||
-        hit.evidence_grade === "B" ||
-        hit.evidence_grade === "C"
-          ? hit.evidence_grade
-          : fb?.grade ?? "B"
-      const oneTimeUsd =
-        typeof hit.min_price_usd === "number" && hit.min_price_usd > 0
-          ? hit.min_price_usd
-          : fb?.oneTimeUsd ?? 28
-      const subscribedUsd =
-        typeof hit.subscription_price_usd === "number" &&
-        hit.subscription_price_usd > 0
-          ? hit.subscription_price_usd
-          : Number((oneTimeUsd * 0.85).toFixed(2))
-      const servings =
-        typeof hit.servings === "number" && hit.servings > 0
-          ? hit.servings
-          : fb?.servings ?? 30
-      const rawFmt = (
-        hit.format_category ??
-        fb?.formatCategory ??
-        "capsule"
-      ).toLowerCase()
-      const formatCategory: ShopFormatCategory =
-        rawFmt === "softgel" ||
-        rawFmt === "gummy" ||
-        rawFmt === "powder" ||
-        rawFmt === "topical" ||
-        rawFmt === "lozenge"
-          ? rawFmt
-          : "capsule"
-
-      const dietTags = (hit.diet_tags ?? fb?.dietTags ?? []).filter(
-        (tag): tag is ShopDietTag => tag === "vegan" || tag === "gluten-free"
-      )
-
-      return {
-        id: hit.id || fb?.id || `prod_${hit.handle}`,
-        variantId: hit.default_variant_id ?? fb?.variantId,
-        handle: hit.handle,
-        title: hit.title || fb?.title || hit.handle,
-        goalSlug: primaryGoal.slug,
-        goalLabel: primaryGoal.label.toUpperCase(),
-        goalColorHex: primaryGoal.colorHex,
-        grade,
-        formatCategory,
-        formatLabel: formatCategoryLabel(formatCategory),
-        servings,
-        dietTags,
-        doseSummary:
-          hit.lead_dose_summary ||
-          hit.doses_summary ||
-          fb?.doseSummary ||
-          "Active dose listed on label",
-        oneTimeUsd,
-        subscribedUsd,
-        dailyCostUsd: Number((oneTimeUsd / Math.max(1, servings)).toFixed(2)),
-        thumbnail:
-          hit.thumbnail || fb?.thumbnail || resolveFallbackThumbnail(hit.handle),
-        inStock: hit.in_stock ?? fb?.inStock ?? true,
-        bestSellerRank:
-          FALLBACK_BEST_SELLER_HANDLES.get(hit.handle) ?? 100 + idx,
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        products?: MeiliCatalogProductHit[] | { hits?: MeiliCatalogProductHit[] }
       }
-    })
+      hits = Array.isArray(payload.products)
+        ? payload.products
+        : Array.isArray(payload.products?.hits)
+          ? payload.products.hits
+          : []
+    }
   } catch {
-    return fallback
+    hits = []
   }
+
+  if (hits.length === 0) {
+    const liveThumbnails = await fetchLiveStoreProductThumbnails(
+      backendUrl,
+      publishableKey
+    )
+    return mergeThumbnailsOntoCatalog(fallback, liveThumbnails)
+  }
+
+  const mapped = hits.map((hit, idx) => {
+    const fb = fallbackByHandle.get(hit.handle)
+    const primaryGoal = resolveHealthGoal(hit.goal_slugs?.[0] ?? fb?.goalSlug ?? "sleep")
+    const grade: ShopGrade =
+      hit.evidence_grade === "A" ||
+      hit.evidence_grade === "B" ||
+      hit.evidence_grade === "C"
+        ? hit.evidence_grade
+        : fb?.grade ?? "B"
+    const oneTimeUsd =
+      typeof hit.min_price_usd === "number" && hit.min_price_usd > 0
+        ? hit.min_price_usd
+        : fb?.oneTimeUsd ?? 28
+    const subscribedUsd =
+      typeof hit.subscription_price_usd === "number" &&
+      hit.subscription_price_usd > 0
+        ? hit.subscription_price_usd
+        : Number((oneTimeUsd * 0.85).toFixed(2))
+    const servings =
+      typeof hit.servings === "number" && hit.servings > 0
+        ? hit.servings
+        : fb?.servings ?? 30
+    const rawFmt = (
+      hit.format_category ??
+      fb?.formatCategory ??
+      "capsule"
+    ).toLowerCase()
+    const formatCategory: ShopFormatCategory =
+      rawFmt === "softgel" ||
+      rawFmt === "gummy" ||
+      rawFmt === "powder" ||
+      rawFmt === "topical" ||
+      rawFmt === "lozenge"
+        ? rawFmt
+        : "capsule"
+
+    const dietTags = (hit.diet_tags ?? fb?.dietTags ?? []).filter(
+      (tag): tag is ShopDietTag => tag === "vegan" || tag === "gluten-free"
+    )
+
+    return {
+      id: hit.id || fb?.id || `prod_${hit.handle}`,
+      variantId: hit.default_variant_id ?? fb?.variantId,
+      handle: hit.handle,
+      title: hit.title || fb?.title || hit.handle,
+      goalSlug: primaryGoal.slug,
+      goalLabel: primaryGoal.label.toUpperCase(),
+      goalColorHex: primaryGoal.colorHex,
+      grade,
+      formatCategory,
+      formatLabel: formatCategoryLabel(formatCategory),
+      servings,
+      dietTags,
+      doseSummary:
+        hit.lead_dose_summary ||
+        hit.doses_summary ||
+        fb?.doseSummary ||
+        "Active dose listed on label",
+      oneTimeUsd,
+      subscribedUsd,
+      dailyCostUsd: Number((oneTimeUsd / Math.max(1, servings)).toFixed(2)),
+      thumbnail:
+        hit.thumbnail || fb?.thumbnail || resolveFallbackThumbnail(hit.handle),
+      inStock: hit.in_stock ?? fb?.inStock ?? true,
+      bestSellerRank:
+        FALLBACK_BEST_SELLER_HANDLES.get(hit.handle) ?? 100 + idx,
+    }
+  })
+
+  if (mapped.some((item) => !isHttpImageUrl(item.thumbnail))) {
+    const liveThumbnails = await fetchLiveStoreProductThumbnails(
+      backendUrl,
+      publishableKey
+    )
+    return mergeThumbnailsOntoCatalog(mapped, liveThumbnails)
+  }
+
+  return mapped
 }

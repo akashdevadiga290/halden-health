@@ -23,6 +23,7 @@ FROM base AS prod
 ENV NODE_ENV=production
 WORKDIR /app/apps/backend
 COPY --from=builder /app/apps/backend/.medusa/server ./
-RUN pnpm install --prod --no-frozen-lockfile
+# Preserve pnpm allowBuilds and overrides for the standalone compiled server package.
+RUN printf "allowBuilds:\n  \"@medusajs/telemetry\": true\n  \"@swc/core\": true\n  esbuild: true\n  msgpackr-extract: true\n  protobufjs: true\n  unrs-resolver: true\noverrides:\n  \"@types/react\": \"^19.3.0\"\n  \"@types/react-dom\": \"^19.3.0\"\n  \"tsconfig-paths\": \"^4.2.0\"\n" > pnpm-workspace.yaml && pnpm install --prod --no-frozen-lockfile
 EXPOSE 9000
 CMD ["sh", "-c", "pnpm exec medusa db:migrate && pnpm start"]

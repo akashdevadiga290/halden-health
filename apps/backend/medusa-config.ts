@@ -128,6 +128,121 @@ function resolveFileModules(): InputConfigModules {
 }
 
 /**
+ * Registers Stripe Tax, Shippo fulfillment, and Stripe/PayPal/Razorpay payment providers
+ * so regional capabilities work in local dev and automatically go live once keys are supplied.
+ */
+function resolveCommerceProviderModules(): InputConfigModules {
+  const isProd = process.env.NODE_ENV === "production"
+  const stripeApiKey =
+    process.env.STRIPE_API_KEY ||
+    (!isProd ? "sk_test_halden_placeholder_unset" : undefined)
+
+  return [
+    {
+      resolve: "@medusajs/medusa/tax",
+      options: {
+        providers: [
+          {
+            resolve: "./src/modules/tax-stripe",
+            id: "stripe-tax",
+            options: {
+              apiKey: process.env.STRIPE_API_KEY,
+            },
+          },
+        ],
+      },
+    },
+    {
+      resolve: "@medusajs/medusa/fulfillment",
+      options: {
+        providers: [
+          {
+            resolve: "@medusajs/medusa/fulfillment-manual",
+            id: "manual",
+            options: {},
+          },
+          {
+            resolve: "./src/modules/fulfillment-shippo",
+            id: "shippo",
+            options: {
+              apiKey: process.env.SHIPPO_API_KEY,
+              webhookSecret: process.env.SHIPPO_WEBHOOK_SECRET,
+            },
+          },
+        ],
+      },
+    },
+    {
+      resolve: "@medusajs/medusa/payment",
+      options: {
+        providers: [
+          ...(stripeApiKey
+            ? [
+                {
+                  resolve: "@medusajs/medusa/payment-stripe",
+                  id: "stripe",
+                  options: {
+                    apiKey: stripeApiKey,
+                    webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+                    automaticPaymentMethods: true,
+                  },
+                },
+              ]
+            : []),
+          {
+            resolve: "./src/modules/payment-paypal",
+            id: "paypal",
+            options: {
+              clientId: process.env.PAYPAL_CLIENT_ID,
+              clientSecret: process.env.PAYPAL_CLIENT_SECRET,
+              sandbox: process.env.PAYPAL_SANDBOX !== "false",
+              webhookId: process.env.PAYPAL_WEBHOOK_ID,
+            },
+          },
+          {
+            resolve: "./src/modules/payment-razorpay",
+            id: "razorpay",
+            options: {
+              keyId: process.env.RAZORPAY_KEY_ID,
+              keySecret: process.env.RAZORPAY_KEY_SECRET,
+              webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
+            },
+          },
+        ],
+      },
+    },
+    {
+      resolve: "@medusajs/medusa/notification",
+      options: {
+        providers: [
+          {
+            resolve: "@medusajs/medusa/notification-local",
+            id: "local",
+            options: {
+              channels: ["feed"],
+            },
+          },
+          {
+            resolve: "./src/modules/notification-resend",
+            id: "resend",
+            options: {
+              channels: ["email"],
+              apiKey: process.env.RESEND_API_KEY,
+              from: process.env.EMAIL_FROM,
+              testOverrideTo: process.env.RESEND_TEST_OVERRIDE_TO,
+              smtpHost: process.env.SMTP_HOST,
+              smtpPort: process.env.SMTP_PORT
+                ? Number(process.env.SMTP_PORT)
+                : 1025,
+            },
+          },
+        ],
+      },
+    },
+  ]
+}
+
+/**
  * Resolves the Medusa worker mode from MEDUSA_WORKER_MODE, defaulting to "shared".
  */
 function resolveWorkerMode(): "shared" | "worker" | "server" {
@@ -164,5 +279,30 @@ module.exports = defineConfig({
       ? { backendUrl: process.env.MEDUSA_BACKEND_URL }
       : {}),
   },
-  modules: [...resolveRedisModules(), ...resolveFileModules()],
+  modules: [
+    {
+      resolve: "./src/modules/science",
+    },
+    {
+      resolve: "./src/modules/safety",
+    },
+    {
+      resolve: "./src/modules/privacy",
+    },
+    {
+      resolve: "./src/modules/quiz",
+    },
+    {
+      resolve: "./src/modules/subscription",
+    },
+    {
+      resolve: "./src/modules/integration",
+    },
+    {
+      resolve: "./src/modules/review",
+    },
+    ...resolveCommerceProviderModules(),
+    ...resolveRedisModules(),
+    ...resolveFileModules(),
+  ],
 })

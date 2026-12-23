@@ -51,5 +51,12 @@ jobs:
           JWT_SECRET: ci_placeholder_jwt_secret
           COOKIE_SECRET: ci_placeholder_cookie_secret
         run: pnpm build
+      - name: Run adapter contract and webhook replay tests
+        env:
+          TEST_TYPE: unit
+          NODE_OPTIONS: --experimental-vm-modules
+        run: pnpm --filter @dtc/backend exec jest src/modules/integration/__tests__/adapter-contracts.unit.spec.ts src/modules/integration/__tests__/payment-webhooks.unit.spec.ts --runInBand --forceExit
+      - name: Run backend unit tests
+        run: pnpm --filter @dtc/backend run test:unit
       - name: Run storefront unit tests
         run: pnpm --filter @dtc/storefront test

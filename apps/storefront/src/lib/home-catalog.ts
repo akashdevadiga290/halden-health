@@ -624,7 +624,7 @@ export async function fetchHomeCatalogSnapshot(): Promise<HomeCatalogSnapshot> {
 
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 1800)
+    const timeout = setTimeout(() => controller.abort(), 8000)
 
     const [productsRes, goalsRes] = await Promise.all([
       fetch(

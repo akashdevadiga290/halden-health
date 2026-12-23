@@ -252,8 +252,10 @@ async function ensureRegionsAndTax(container: ExecArgs["container"]) {
 
     for (const region of existingRegions) {
       const assignedCountries: string[] = (region.countries ?? [])
-        .map((country) => country?.iso_2?.toLowerCase())
-        .filter((iso): iso is string => Boolean(iso))
+        .map((country: { iso_2?: string | null } | null | undefined) =>
+          country?.iso_2?.toLowerCase()
+        )
+        .filter((iso: string | undefined): iso is string => Boolean(iso))
 
       const conflicting = assignedCountries.filter((iso) =>
         spec.countries.includes(iso)
@@ -356,8 +358,8 @@ async function ensurePublishableApiKey(
     keyToken = existing.token
     linkedChannelIds = new Set(
       (existing.sales_channels ?? [])
-        .map((channel) => channel?.id)
-        .filter((id): id is string => Boolean(id))
+        .map((channel: { id?: string | null } | null | undefined) => channel?.id)
+        .filter((id: string | null | undefined): id is string => Boolean(id))
     )
   } else {
     const {
@@ -960,7 +962,8 @@ async function seedInventoryLevels(
     .filter(
       (item) =>
         !(item.location_levels ?? []).some(
-          (lvl) => lvl?.location_id === stockLocationId
+          (lvl: { location_id?: string | null } | null | undefined) =>
+            lvl?.location_id === stockLocationId
         )
     )
     .map((item) => ({

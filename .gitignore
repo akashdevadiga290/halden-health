@@ -56,10 +56,4 @@ ehthumbs.db
 Thumbs.db
 **/.DS_Store
 
-# Medusa & TypeScript build caches
-**/.medusa/
-**/tsconfig.tsbuildinfo
-
 /docs
-/docs/review-items.md
-DEPLOYMENT_CHECKLIST.txt

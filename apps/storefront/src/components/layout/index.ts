@@ -1,6 +1,5 @@
-export { Header, TopMastBar } from "./header"
+export { Header } from "./header"
 export { Footer } from "./footer"
 export { Breadcrumbs, type BreadcrumbItem, type BreadcrumbsProps } from "./breadcrumbs"
 export { PathSwitcher, type EntryPath } from "./path-switcher"
 export { SearchSlot } from "./search-slot"
-export { PagePlaceholder, type PagePlaceholderProps } from "./page-placeholder"

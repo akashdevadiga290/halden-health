@@ -5,7 +5,6 @@ RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/backend/package.json apps/backend/package.json
-COPY apps/storefront/package.json apps/storefront/package.json
 RUN pnpm install --filter @dtc/backend... --frozen-lockfile
 
 FROM deps AS dev

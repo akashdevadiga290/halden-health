@@ -25,7 +25,6 @@ module.exports = {
           hover: "var(--accent-hover)",
           soft: "var(--accent-soft)",
           ink: "var(--accent-ink)",
-          focus: "var(--accent-focus)",
         },
         grade: {
           a: "var(--grade-a)",
@@ -40,8 +39,6 @@ module.exports = {
       fontFamily: {
         sans: ["var(--font-sans)", "system-ui", "sans-serif"],
         mono: ["var(--font-mono)", "ui-monospace", "monospace"],
-        geistMono: ["var(--font-geist-mono)", "ui-monospace", "monospace"],
-        manrope: ["var(--font-manrope)", "system-ui", "sans-serif"],
       },
       borderRadius: {
         sm: "4px",

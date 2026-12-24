@@ -203,7 +203,7 @@ export class MeilisearchClient {
     )
 
     if (res.taskUid !== undefined) {
-      await this.waitForTask(res.taskUid)
+      await this.waitForTask(res.taskUid, 15000, ["index_already_exists"])
     }
   }
 
@@ -355,13 +355,17 @@ export class MeilisearchClient {
   /**
    * Polls a Meilisearch asynchronous indexing task until completion or failure.
    */
-  async waitForTask(taskUid: number, timeoutMs = 15000): Promise<void> {
+  async waitForTask(
+    taskUid: number,
+    timeoutMs = 15000,
+    allowErrorCodes: string[] = []
+  ): Promise<void> {
     const deadline = Date.now() + timeoutMs
 
     while (Date.now() < deadline) {
       const task = await this.request<{
         status: string
-        error?: { message?: string }
+        error?: { code?: string; message?: string }
       }>(`/tasks/${taskUid}`, { method: "GET" })
 
       if (task.status === "succeeded") {
@@ -369,6 +373,13 @@ export class MeilisearchClient {
       }
 
       if (task.status === "failed" || task.status === "canceled") {
+        if (
+          task.status === "failed" &&
+          task.error?.code &&
+          allowErrorCodes.includes(task.error.code)
+        ) {
+          return
+        }
         throw new MedusaError(
           MedusaError.Types.UNEXPECTED_STATE,
           `Meilisearch task ${taskUid} ${task.status}: ${

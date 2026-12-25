@@ -347,6 +347,39 @@ function writeStorageJson(key: string, value: unknown) {
 }
 
 /**
+ * Resolves a product's first published Medusa variant ID by handle when a storefront caller
+ * adds an item from a fallback card or saved-for-later entry missing `variantId`.
+ */
+async function resolveVariantIdForHandle(
+  handle: string
+): Promise<string | undefined> {
+  const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
+  if (!publishableKey || !handle) {
+    return undefined
+  }
+  try {
+    const res = await fetch(
+      `${getBackendUrl()}/store/products?handle=${encodeURIComponent(handle)}&limit=1&fields=id,*variants.id`,
+      {
+        headers: { "x-publishable-api-key": publishableKey },
+      }
+    )
+    if (!res.ok) {
+      return undefined
+    }
+    const payload = (await res.json()) as {
+      products?: Array<{ variants?: Array<{ id?: string | null }> | null }>
+    }
+    return (
+      payload.products?.[0]?.variants?.find((variant) => Boolean(variant?.id))
+        ?.id ?? undefined
+    )
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Global cart provider synchronizing Medusa Store Cart state, pricing rules, safety banners,
  * saved-for-later items, recommendations, and side-cart drawer visibility.
  */
@@ -615,8 +648,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       persistItems(nextItems)
       setSideCartOpen(true)
 
+      let resolvedVariantId = suggestion.variantId
       if (
-        !suggestion.variantId ||
+        !resolvedVariantId &&
+        suggestion.handle &&
+        process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
+      ) {
+        resolvedVariantId = await resolveVariantIdForHandle(suggestion.handle)
+      }
+
+      if (
+        !resolvedVariantId ||
         !process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
       ) {
         return
@@ -632,7 +674,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           writeStorageJson(CART_ID_STORAGE_KEY, activeCartId)
         }
         await medusa.store.cart.createLineItem(activeCartId, {
-          variant_id: suggestion.variantId,
+          variant_id: resolvedVariantId,
           quantity: quantityToAdd,
           metadata: {
             purchase_type: purchaseType,
@@ -897,9 +939,25 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         return
       }
       persistSavedItems(savedItems.filter((item) => item.id !== itemId))
-      persistItems([...items, target])
+      await addItem(
+        {
+          productId: target.productId,
+          variantId: target.variantId,
+          handle: target.handle,
+          title: target.title,
+          subtitle: target.subtitle,
+          goal: target.goal,
+          thumbnail: target.thumbnail,
+          unitPriceUsd: target.unitPriceUsd,
+        },
+        {
+          purchaseType: target.purchaseType,
+          quantity: target.quantity,
+          cadenceDays: target.cadenceDays,
+        }
+      )
     },
-    [items, persistItems, persistSavedItems, savedItems]
+    [addItem, persistSavedItems, savedItems]
   )
 
   const removeSavedItem = React.useCallback(

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useCart, type CartItemModel } from "@/components/cart/cart-provider"
@@ -20,6 +21,14 @@ import {
   type OrderConfirmationData,
 } from "@/lib/order-confirmation"
 import { openRazorpayCheckout } from "@/lib/razorpay-checkout"
+
+const LazyStripePaymentForm = dynamic(
+  () =>
+    import("@/components/checkout/stripe-payment-element").then(
+      (mod) => mod.StripePaymentForm
+    ),
+  { ssr: false }
+)
 
 type ShippingMethodId = "ground" | "two_day"
 
@@ -195,6 +204,9 @@ export function CheckoutPageClient() {
   const [liveCart, setLiveCart] = React.useState<HttpTypes.StoreCart | null>(
     null
   )
+  const [stripeClientSecret, setStripeClientSecret] = React.useState<
+    string | null
+  >(null)
   const [paymentError, setPaymentError] = React.useState<string | null>(null)
   const [isPlacingOrder, setIsPlacingOrder] = React.useState(false)
 
@@ -422,6 +434,9 @@ export function CheckoutPageClient() {
   const displayTotal = useLiveCartTotals
     ? Number(liveCart?.total ?? 0)
     : finalTotalUsd
+  const hasUnsyncedCartItems = Boolean(
+    useLiveCartTotals && items.length > 0 && (liveCart?.items?.length ?? 0) === 0
+  )
 
   /**
    * Resolves the display price for a single checkout line item in the active cart currency.
@@ -872,6 +887,13 @@ export function CheckoutPageClient() {
     let resolvedDisplayId = resolvedOrderId
 
     if (cartId && process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY) {
+      if (hasUnsyncedCartItems) {
+        setPaymentError(
+          "Your cart item is not synced with the live backend cart yet. Remove it and re-add it from /shop before placing your order."
+        )
+        setIsPlacingOrder(false)
+        return
+      }
       if (!selectedPaymentMethod) {
         setPaymentError("Select a payment method before placing your order.")
         setIsPlacingOrder(false)
@@ -956,9 +978,20 @@ export function CheckoutPageClient() {
             }
           )
         } else if (selectedPaymentMethod.gateway === "stripe") {
-          throw new Error(
-            "Stripe card entry is not yet embedded in this storefront. Install @stripe/stripe-js to collect card details, or test with PayPal / India (Razorpay)."
-          )
+          const sessionData = (prepared.session.data ?? {}) as Record<
+            string,
+            unknown
+          >
+          const clientSecret = String(sessionData.client_secret ?? "").trim()
+          if (!clientSecret) {
+            throw new Error(
+              "Stripe did not return a payment client_secret. Verify STRIPE_API_KEY on the backend."
+            )
+          }
+          setStripeClientSecret(clientSecret)
+          setPaymentError(null)
+          setIsPlacingOrder(false)
+          return
         }
 
         const completed = await medusa.store.cart.complete(cartId)
@@ -1121,6 +1154,24 @@ export function CheckoutPageClient() {
           </div>
         ) : null}
       </form>
+
+      {hasUnsyncedCartItems ? (
+        <div
+          role="alert"
+          className="border border-amber-300 bg-amber-50 p-[12px] font-manrope text-[13px] text-amber-900"
+        >
+          Your saved item is not synced with the live backend cart yet (Subtotal is{" "}
+          {formatMoney(0, displayCurrency)}). Remove it in{" "}
+          <Link href="/cart" className="font-bold underline">
+            Edit Cart
+          </Link>{" "}
+          and re-add it from{" "}
+          <Link href="/shop" className="font-bold underline">
+            Shop
+          </Link>
+          .
+        </div>
+      ) : null}
 
       {/* Price breakdown */}
       <div className="flex flex-col border-t border-[#d6d6d6] pt-[8px]">
@@ -1736,7 +1787,10 @@ export function CheckoutPageClient() {
                     selectedMethodId={selectedPaymentMethod?.id}
                     consentAccepted={consentAccepted}
                     onConsentChange={setConsentAccepted}
-                    onSelectMethod={setSelectedPaymentMethod}
+                    onSelectMethod={(method) => {
+                      setSelectedPaymentMethod(method)
+                      setStripeClientSecret(null)
+                    }}
                     paymentError={paymentError}
                     onClearError={() => setPaymentError(null)}
                     onCreatePayPalOrder={async (method) => {
@@ -1798,7 +1852,57 @@ export function CheckoutPageClient() {
                       }
                     }}
                   />
-                ) : (
+                ) : null}
+
+                {cartId &&
+                stripeClientSecret &&
+                selectedPaymentMethod?.gateway === "stripe" ? (
+                  <LazyStripePaymentForm
+                    clientSecret={stripeClientSecret}
+                    amountLabel={formatMoney(displayTotal, displayCurrency)}
+                    disabled={isPlacingOrder}
+                    onError={(message) => setPaymentError(message)}
+                    onConfirmed={async () => {
+                      setIsPlacingOrder(true)
+                      setPaymentError(null)
+                      try {
+                        const completed = await medusa.store.cart.complete(cartId)
+                        if (completed.type === "order" && completed.order) {
+                          const firstName =
+                            fullName.trim().split(/\s+/)[0] || "there"
+                          finalizeOrderConfirmation({
+                            orderId: completed.order.id,
+                            displayId: completed.order.display_id
+                              ? `HL-${completed.order.display_id}`
+                              : completed.order.id.toUpperCase(),
+                            firstName,
+                            orderTotal: Number(
+                              completed.order.total ?? displayTotal
+                            ),
+                          })
+                          return
+                        }
+                        setPaymentError(
+                          (completed.type === "cart"
+                            ? completed.error?.message
+                            : undefined) ||
+                            "Stripe payment succeeded, but the order could not be completed."
+                        )
+                      } catch (err) {
+                        setPaymentError(
+                          extractCheckoutErrorMessage(
+                            err,
+                            "Unable to finalize your Stripe order."
+                          )
+                        )
+                      } finally {
+                        setIsPlacingOrder(false)
+                      }
+                    }}
+                  />
+                ) : null}
+
+                {!cartId ? (
                   <div className="border border-[#d6d6d6] bg-[#f8f8f8] p-[16px]">
                     <p className="font-manrope text-[14px] text-black">
                       Card / Express checkout ready (sandbox demo session).
@@ -1809,7 +1913,7 @@ export function CheckoutPageClient() {
                       </p>
                     ) : null}
                   </div>
-                )}
+                ) : null}
 
                 <button
                   type="button"

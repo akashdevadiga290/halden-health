@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { Button } from "@/components/ui"
 
 export type PayPalSdkNamespace = {
@@ -70,7 +70,20 @@ async function defaultLoadPayPalScript(
   const existing = document.querySelector<HTMLScriptElement>(
     `script[src="${src}"]`
   )
-  if (!existing) {
+  if (existing) {
+    await new Promise<void>((resolve, reject) => {
+      if (win.paypal?.Buttons) {
+        resolve()
+        return
+      }
+      existing.addEventListener("load", () => resolve(), { once: true })
+      existing.addEventListener(
+        "error",
+        () => reject(new Error("Failed to load PayPal Checkout script.")),
+        { once: true }
+      )
+    })
+  } else {
     await new Promise<void>((resolve, reject) => {
       const script = document.createElement("script")
       script.src = src
@@ -102,11 +115,32 @@ export function PayPalButtons({
 }: PayPalButtonsProps) {
   const containerId = useId().replace(/:/g, "_")
   const [sdkReady, setSdkReady] = useState(false)
+  const [buttonsMounted, setButtonsMounted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [sdkError, setSdkError] = useState<string | null>(null)
 
+  const onCreateOrderRef = useRef(onCreateOrder)
+  const onApproveOrderRef = useRef(onApproveOrder)
+  const onErrorRef = useRef(onError)
+
+  useEffect(() => {
+    onCreateOrderRef.current = onCreateOrder
+    onApproveOrderRef.current = onApproveOrder
+    onErrorRef.current = onError
+  }, [onApproveOrder, onCreateOrder, onError])
+
   useEffect(() => {
     let active = true
+    let renderedInstance: { close?: () => void } | null = null
+    const containerSelector = `#paypal-buttons-${containerId}`
+    const containerEl =
+      typeof document !== "undefined"
+        ? document.querySelector(containerSelector)
+        : null
+    if (containerEl) {
+      containerEl.innerHTML = ""
+    }
+
     const src = buildPayPalSdkScriptUrl({
       clientId,
       currencyCode,
@@ -121,24 +155,31 @@ export function PayPalButtons({
         }
         setSdkError(null)
         if (paypal?.Buttons) {
+          const currentContainer = document.querySelector(containerSelector)
+          if (currentContainer) {
+            currentContainer.innerHTML = ""
+          }
           const instance = paypal.Buttons({
             ...(fundingSource === "paylater"
               ? { fundingSource: "paylater" }
               : {}),
-            createOrder: onCreateOrder,
-            onApprove: onApproveOrder,
+            createOrder: () => onCreateOrderRef.current(),
+            onApprove: (data) => onApproveOrderRef.current(data),
             onError: (err) => {
               const msg =
                 err instanceof Error
                   ? err.message
                   : "PayPal authorization was cancelled or declined."
               setSdkError(msg)
-              onError?.(msg)
+              onErrorRef.current?.(msg)
             },
           })
-          void instance.render(`#paypal-buttons-${containerId}`)
+          renderedInstance = instance
+          void instance.render(containerSelector)
+          setButtonsMounted(true)
           setSdkReady(true)
         } else {
+          setButtonsMounted(false)
           setSdkReady(true)
         }
       })
@@ -149,23 +190,25 @@ export function PayPalButtons({
         const msg =
           err instanceof Error ? err.message : "Unable to initialize PayPal."
         setSdkError(msg)
-        onError?.(msg)
+        onErrorRef.current?.(msg)
       })
 
     return () => {
       active = false
+      try {
+        renderedInstance?.close?.()
+      } catch {
+        // Ignore teardown errors when PayPal iframe unmounts during route switch
+      }
+      const cleanupContainer =
+        typeof document !== "undefined"
+          ? document.querySelector(containerSelector)
+          : null
+      if (cleanupContainer) {
+        cleanupContainer.innerHTML = ""
+      }
     }
-  }, [
-    clientId,
-    containerId,
-    currencyCode,
-    fundingSource,
-    loadSdkScript,
-    onApproveOrder,
-    onCreateOrder,
-    onError,
-    storeInVault,
-  ])
+  }, [clientId, containerId, currencyCode, fundingSource, loadSdkScript, storeInVault])
 
   /**
    * Handles accessible fallback approval click when running without external sandbox UI frames.
@@ -215,7 +258,7 @@ export function PayPalButtons({
 
       {!sdkReady || typeof window === "undefined" ? (
         <p className="text-xs text-ink-secondary">Loading PayPal checkout...</p>
-      ) : (
+      ) : buttonsMounted ? null : (
         <Button
           type="button"
           variant="primary"

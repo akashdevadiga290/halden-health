@@ -200,6 +200,12 @@ export default class RazorpayPaymentProviderService extends AbstractPaymentProvi
       },
     })
 
+    const publicKeyId = (
+      this.options_.keyId ??
+      process.env.RAZORPAY_KEY_ID ??
+      ""
+    ).trim()
+
     return {
       id: order.id,
       status: PaymentSessionStatus.PENDING,
@@ -209,6 +215,7 @@ export default class RazorpayPaymentProviderService extends AbstractPaymentProvi
         amount_paise: order.amount,
         currency_code: order.currency,
         status: order.status,
+        ...(publicKeyId ? { key_id: publicKeyId } : {}),
       },
     }
   }

@@ -12,12 +12,14 @@ import {
   signOutCustomerSession,
 } from "@/lib/customer-session"
 import { getBackendUrl, medusa } from "@/lib/medusa"
+import type { HttpTypes } from "@medusajs/types"
 import {
   buildDailyScheduleFromItems,
   formatDeliveryAndRenewalDates,
   saveOrderConfirmationReceipt,
   type OrderConfirmationData,
 } from "@/lib/order-confirmation"
+import { openRazorpayCheckout } from "@/lib/razorpay-checkout"
 
 type ShippingMethodId = "ground" | "two_day"
 
@@ -37,8 +39,6 @@ const COUNTRY_OPTIONS: CountryOption[] = [
   { code: "US", label: "United States" },
   { code: "GB", label: "United Kingdom" },
   { code: "IN", label: "India" },
-  { code: "CA", label: "Canada" },
-  { code: "AU", label: "Australia" },
 ]
 
 type StoreRegionRecord = {
@@ -73,10 +73,52 @@ function extractCheckoutErrorMessage(
 }
 
 /**
- * Formats a USD dollar figure to two decimal places for checkout order summaries.
+ * Formats a monetary amount using the active Medusa cart currency code (USD, GBP, INR).
  */
-function formatUsd(amount: number): string {
-  return `$${amount.toFixed(2)}`
+function formatMoney(amount: number, currencyCode = "usd"): string {
+  const safe = Number.isFinite(amount) ? amount : 0
+  const normalized = currencyCode.toUpperCase()
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: normalized,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(safe)
+  } catch {
+    return `${normalized} ${safe.toFixed(2)}`
+  }
+}
+
+/**
+ * Selects the best matching Medusa shipping option for the chosen checkout delivery speed.
+ */
+function pickShippingOptionId(
+  options: Array<{ id?: string; name?: string | null; data?: Record<string, unknown> | null }>,
+  shippingMethod: ShippingMethodId
+): string | null {
+  const valid = options.filter((opt): opt is { id: string; name?: string | null; data?: Record<string, unknown> | null } =>
+    Boolean(opt.id)
+  )
+  if (valid.length === 0) {
+    return null
+  }
+  if (shippingMethod === "two_day") {
+    const express = valid.find((opt) =>
+      /express|2-?day|two[- ]?day|priority|next/i.test(opt.name ?? "")
+    )
+    if (express) {
+      return express.id
+    }
+  } else {
+    const standard = valid.find((opt) =>
+      /standard|ground|tracked/i.test(opt.name ?? "")
+    )
+    if (standard) {
+      return standard.id
+    }
+  }
+  return valid[0].id
 }
 
 /**
@@ -150,8 +192,40 @@ export function CheckoutPageClient() {
     null
   )
   const [regions, setRegions] = React.useState<StoreRegionRecord[]>([])
+  const [liveCart, setLiveCart] = React.useState<HttpTypes.StoreCart | null>(
+    null
+  )
   const [paymentError, setPaymentError] = React.useState<string | null>(null)
   const [isPlacingOrder, setIsPlacingOrder] = React.useState(false)
+
+  /**
+   * Hydrates the active Medusa cart so regional currency, shipping, and tax totals
+   * reflect the cart's real region (USD / GBP / INR) instead of local USD estimates.
+   */
+  React.useEffect(() => {
+    const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
+    if (!cartId || !publishableKey) {
+      return
+    }
+    let active = true
+    void medusa.store.cart
+      .retrieve(cartId)
+      .then(({ cart }) => {
+        if (!active) {
+          return
+        }
+        setLiveCart(cart)
+        if (cart.region_id) {
+          setActiveRegionId(cart.region_id)
+        }
+      })
+      .catch(() => {
+        // Leave local estimates active if backend cart retrieval fails transiently
+      })
+    return () => {
+      active = false
+    }
+  }, [cartId])
 
   /**
    * Loads Medusa store regions once when a publishable key is configured so checkout
@@ -250,9 +324,13 @@ export function CheckoutPageClient() {
       }
 
       if (activeRegionId !== matchedRegion.id) {
-        await medusa.store.cart.update(targetCartId, {
-          region_id: matchedRegion.id,
-        })
+        const { cart: updatedCart } = await medusa.store.cart.update(
+          targetCartId,
+          {
+            region_id: matchedRegion.id,
+          }
+        )
+        setLiveCart(updatedCart)
         setActiveRegionId(matchedRegion.id)
       }
 
@@ -319,6 +397,219 @@ export function CheckoutPageClient() {
   const taxUsd = Math.round(netBeforeShipping * 0.08 * 100) / 100
   const finalTotalUsd =
     Math.round((netBeforeShipping + shippingUsd + taxUsd) * 100) / 100
+
+  const useLiveCartTotals = Boolean(
+    cartId &&
+      liveCart &&
+      typeof liveCart.total === "number" &&
+      liveCart.currency_code
+  )
+  const displayCurrency = useLiveCartTotals
+    ? (liveCart?.currency_code ?? "usd").toLowerCase()
+    : "usd"
+  const displaySubtotal = useLiveCartTotals
+    ? Number(liveCart?.item_subtotal ?? liveCart?.subtotal ?? 0)
+    : totals.baseSubtotal
+  const displayDiscount = useLiveCartTotals
+    ? Number(liveCart?.discount_total ?? 0)
+    : discountUsd
+  const displayShipping = useLiveCartTotals
+    ? Number(liveCart?.shipping_total ?? 0)
+    : shippingUsd
+  const displayTax = useLiveCartTotals
+    ? Number(liveCart?.tax_total ?? 0)
+    : taxUsd
+  const displayTotal = useLiveCartTotals
+    ? Number(liveCart?.total ?? 0)
+    : finalTotalUsd
+
+  /**
+   * Resolves the display price for a single checkout line item in the active cart currency.
+   */
+  const resolveOrderLineTotal = (item: CartItemModel): number => {
+    if (useLiveCartTotals && Array.isArray(liveCart?.items)) {
+      const match = liveCart.items.find((line) => {
+        const meta = line.metadata as Record<string, unknown> | undefined
+        return (
+          (item.variantId && line.variant_id === item.variantId) ||
+          meta?.handle === item.handle ||
+          line.product_handle === item.handle
+        )
+      })
+      if (match && typeof match.total === "number") {
+        return match.total
+      }
+      if (match && typeof match.unit_price === "number") {
+        return match.unit_price * (match.quantity ?? item.quantity)
+      }
+    }
+    return resolveLineDisplayTotal(item)
+  }
+
+  /**
+   * Ensures the Medusa cart has a valid shipping method attached for the selected delivery
+   * option before payment session initiation or order completion.
+   */
+  const ensureCartShippingMethod = React.useCallback(
+    async (targetCartId: string): Promise<HttpTypes.StoreCart> => {
+      const { shipping_options } =
+        await medusa.store.fulfillment.listCartOptions({
+          cart_id: targetCartId,
+        })
+      const chosenOptionId = pickShippingOptionId(
+        shipping_options ?? [],
+        shippingMethod
+      )
+      if (!chosenOptionId) {
+        throw new Error(
+          "No shipping method is available for the selected delivery address."
+        )
+      }
+
+      const { cart: currentCart } = await medusa.store.cart.retrieve(targetCartId)
+      const alreadyAttached = (currentCart.shipping_methods ?? []).some(
+        (method) => method.shipping_option_id === chosenOptionId
+      )
+      if (alreadyAttached) {
+        setLiveCart(currentCart)
+        return currentCart
+      }
+
+      const { cart: updatedCart } = await medusa.store.cart.addShippingMethod(
+        targetCartId,
+        { option_id: chosenOptionId }
+      )
+      setLiveCart(updatedCart)
+      return updatedCart
+    },
+    [shippingMethod]
+  )
+
+  /**
+   * Syncs region, address, and shipping method on the Medusa cart, then initiates a payment
+   * session for the requested provider ID so cart completion can authorize cleanly.
+   */
+  const prepareCartAndPaymentSession = React.useCallback(
+    async (params: {
+      targetCartId: string
+      providerId: string
+      sessionData?: Record<string, unknown>
+    }) => {
+      const nameParts = fullName.trim().split(/\s+/)
+      const firstName = nameParts[0] || "there"
+      const lastName = nameParts.slice(1).join(" ") || "Customer"
+      const effectiveAddress1 = (addressLine1 || addressSearch).trim()
+
+      const regionSync = await syncCartRegionForCountry(
+        params.targetCartId,
+        countryCode
+      )
+      if (!regionSync.ok) {
+        throw new Error(regionSync.error)
+      }
+
+      await medusa.store.cart.update(params.targetCartId, {
+        email: email.trim(),
+        shipping_address: {
+          first_name: firstName,
+          last_name: lastName,
+          address_1: effectiveAddress1,
+          address_2: addressLine2.trim() || undefined,
+          city: city.trim(),
+          province: stateProvince.trim() || undefined,
+          postal_code: postcode.trim(),
+          country_code: countryCode.toLowerCase(),
+          phone: phone.trim() || undefined,
+        },
+      })
+
+      const cartWithShipping = await ensureCartShippingMethod(params.targetCartId)
+      const { payment_collection } =
+        await medusa.store.payment.initiatePaymentSession(cartWithShipping, {
+          provider_id: params.providerId,
+          ...(params.sessionData ? { data: params.sessionData } : {}),
+        })
+
+      const session =
+        payment_collection.payment_sessions?.find(
+          (item) => item.provider_id === params.providerId
+        ) ?? payment_collection.payment_sessions?.[0]
+
+      if (!session) {
+        throw new Error(
+          `Could not initialize payment session for ${params.providerId}.`
+        )
+      }
+
+      return {
+        firstName,
+        cart: cartWithShipping,
+        paymentCollection: payment_collection,
+        session,
+      }
+    },
+    [
+      addressLine1,
+      addressLine2,
+      addressSearch,
+      city,
+      countryCode,
+      email,
+      ensureCartShippingMethod,
+      fullName,
+      phone,
+      postcode,
+      stateProvince,
+      syncCartRegionForCountry,
+    ]
+  )
+
+  /**
+   * Saves the completed order confirmation receipt, clears the cart, and navigates to
+   * /order/confirmed/[id].
+   */
+  const finalizeOrderConfirmation = React.useCallback(
+    (params: {
+      orderId: string
+      displayId: string
+      firstName: string
+      orderTotal: number
+    }) => {
+      const { morningSchedule, eveningSchedule } =
+        buildDailyScheduleFromItems(items)
+      const { estimatedArrival, firstRenewalDate } =
+        formatDeliveryAndRenewalDates(shippingMethod, 30)
+
+      const receipt: OrderConfirmationData = {
+        orderId: params.orderId,
+        displayId: params.displayId,
+        customerFirstName: params.firstName,
+        email: email.trim(),
+        estimatedArrival,
+        hasSubscription,
+        firstRenewalDate: hasSubscription ? firstRenewalDate : null,
+        isGuestOrder: !isSignedInCustomer,
+        totalUsd: params.orderTotal,
+        morningSchedule,
+        eveningSchedule,
+      }
+
+      saveOrderConfirmationReceipt(receipt)
+      clearCart()
+      setLiveCart(null)
+      setIsPlacingOrder(false)
+      router.push(`/order/confirmed/${encodeURIComponent(params.orderId)}`)
+    },
+    [
+      clearCart,
+      email,
+      hasSubscription,
+      isSignedInCustomer,
+      items,
+      router,
+      shippingMethod,
+    ]
+  )
 
   /**
    * Validates the Step 01 contact email and advances cleanly to Step 02 Delivery.
@@ -508,6 +799,21 @@ export function CheckoutPageClient() {
           setDeliveryError(regionSync.error)
           return
         }
+        await medusa.store.cart.update(cartId, {
+          email: email.trim(),
+          shipping_address: {
+            first_name: fullName.trim().split(/\s+/)[0] || "there",
+            last_name: fullName.trim().split(/\s+/).slice(1).join(" ") || "Customer",
+            address_1: effectiveAddress1,
+            address_2: addressLine2.trim() || undefined,
+            city: city.trim(),
+            province: stateProvince.trim() || undefined,
+            postal_code: postcode.trim(),
+            country_code: countryCode.toLowerCase(),
+            phone: phone.trim() || undefined,
+          },
+        })
+        await ensureCartShippingMethod(cartId)
       }
       setActiveStep(3)
     } catch (err) {
@@ -561,34 +867,99 @@ export function CheckoutPageClient() {
     setIsPlacingOrder(true)
     const nameParts = fullName.trim().split(/\s+/)
     const firstName = nameParts[0] || "there"
-    const lastName = nameParts.slice(1).join(" ") || "Customer"
 
     let resolvedOrderId = `HL-${String(Date.now()).slice(-5)}`
     let resolvedDisplayId = resolvedOrderId
 
     if (cartId && process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY) {
-      try {
-        const regionSync = await syncCartRegionForCountry(cartId, countryCode)
-        if (!regionSync.ok) {
-          setPaymentError(regionSync.error)
-          setIsPlacingOrder(false)
-          return
-        }
+      if (!selectedPaymentMethod) {
+        setPaymentError("Select a payment method before placing your order.")
+        setIsPlacingOrder(false)
+        return
+      }
+      if (selectedPaymentMethod.flow_type === "paypal_buttons") {
+        setPaymentError(
+          "Use the PayPal button above to approve your payment and complete your order."
+        )
+        setIsPlacingOrder(false)
+        return
+      }
 
-        await medusa.store.cart.update(cartId, {
-          email: email.trim(),
-          shipping_address: {
-            first_name: firstName,
-            last_name: lastName,
-            address_1: effectiveAddress1,
-            address_2: addressLine2.trim() || undefined,
-            city: city.trim(),
-            province: stateProvince.trim() || undefined,
-            postal_code: postcode.trim(),
-            country_code: countryCode.toLowerCase(),
-            phone: phone.trim() || undefined,
+      try {
+        const prepared = await prepareCartAndPaymentSession({
+          targetCartId: cartId,
+          providerId: selectedPaymentMethod.provider_id,
+          sessionData: {
+            selected_method_id: selectedPaymentMethod.id,
+            funding_source: selectedPaymentMethod.funding_source,
+            store_in_vault: hasSubscription,
           },
         })
+
+        if (selectedPaymentMethod.gateway === "razorpay") {
+          const sessionData = (prepared.session.data ?? {}) as Record<
+            string,
+            unknown
+          >
+          const orderId = String(
+            sessionData.order_id ?? sessionData.id ?? ""
+          ).trim()
+          const amountPaise = Number(
+            sessionData.amount_paise ??
+              Math.round(Number(prepared.cart.total ?? 0) * 100)
+          )
+          const currency = String(
+            sessionData.currency_code ?? prepared.cart.currency_code ?? "INR"
+          )
+          const keyId = String(
+            process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? sessionData.key_id ?? ""
+          ).trim()
+
+          if (!orderId || !keyId) {
+            throw new Error(
+              "Razorpay checkout session is missing order_id or public key_id."
+            )
+          }
+
+          const preferredMethod =
+            selectedPaymentMethod.id === "razorpay_upi"
+              ? "upi"
+              : selectedPaymentMethod.id === "razorpay_netbanking"
+                ? "netbanking"
+                : "card"
+
+          const razorpayResponse = await openRazorpayCheckout({
+            keyId,
+            orderId,
+            amountPaise,
+            currency,
+            description: hasSubscription
+              ? "Halden Health Subscription"
+              : "Halden Health Order",
+            prefill: {
+              name: fullName.trim(),
+              email: email.trim(),
+              contact: phone.trim(),
+            },
+            preferredMethod,
+          })
+
+          await medusa.store.payment.updatePaymentSession(
+            prepared.paymentCollection.id,
+            prepared.session.id,
+            {
+              client_data: {
+                razorpay_order_id: razorpayResponse.razorpay_order_id,
+                razorpay_payment_id: razorpayResponse.razorpay_payment_id,
+                razorpay_signature: razorpayResponse.razorpay_signature,
+              },
+            }
+          )
+        } else if (selectedPaymentMethod.gateway === "stripe") {
+          throw new Error(
+            "Stripe card entry is not yet embedded in this storefront. Install @stripe/stripe-js to collect card details, or test with PayPal / India (Razorpay)."
+          )
+        }
 
         const completed = await medusa.store.cart.complete(cartId)
         if (completed.type === "order" && completed.order) {
@@ -596,14 +967,21 @@ export function CheckoutPageClient() {
           resolvedDisplayId = completed.order.display_id
             ? `HL-${completed.order.display_id}`
             : completed.order.id.toUpperCase()
-        } else {
-          setPaymentError(
-            (completed.type === "cart" ? completed.error?.message : undefined) ||
-              "Order could not be completed. Please review your delivery and payment details."
-          )
-          setIsPlacingOrder(false)
+          finalizeOrderConfirmation({
+            orderId: resolvedOrderId,
+            displayId: resolvedDisplayId,
+            firstName: prepared.firstName,
+            orderTotal: Number(completed.order.total ?? displayTotal),
+          })
           return
         }
+
+        setPaymentError(
+          (completed.type === "cart" ? completed.error?.message : undefined) ||
+            "Order could not be completed. Please review your delivery and payment details."
+        )
+        setIsPlacingOrder(false)
+        return
       } catch (err) {
         setPaymentError(
           extractCheckoutErrorMessage(
@@ -616,31 +994,12 @@ export function CheckoutPageClient() {
       }
     }
 
-    const { morningSchedule, eveningSchedule } =
-      buildDailyScheduleFromItems(items)
-    const { estimatedArrival, firstRenewalDate } = formatDeliveryAndRenewalDates(
-      shippingMethod,
-      30
-    )
-
-    const receipt: OrderConfirmationData = {
+    finalizeOrderConfirmation({
       orderId: resolvedOrderId,
       displayId: resolvedDisplayId,
-      customerFirstName: firstName,
-      email: email.trim(),
-      estimatedArrival,
-      hasSubscription,
-      firstRenewalDate: hasSubscription ? firstRenewalDate : null,
-      isGuestOrder: !isSignedInCustomer,
-      totalUsd: finalTotalUsd,
-      morningSchedule,
-      eveningSchedule,
-    }
-
-    saveOrderConfirmationReceipt(receipt)
-    clearCart()
-    setIsPlacingOrder(false)
-    router.push(`/order/confirmed/${encodeURIComponent(resolvedOrderId)}`)
+      firstName,
+      orderTotal: finalTotalUsd,
+    })
   }
 
   /**
@@ -707,7 +1066,7 @@ export function CheckoutPageClient() {
                 </p>
               </div>
               <p className="shrink-0 font-manrope text-[14px] font-bold leading-[20px] text-black md:text-[16px] md:leading-[24px]">
-                {formatUsd(resolveLineDisplayTotal(item))}
+                {formatMoney(resolveOrderLineTotal(item), displayCurrency)}
               </p>
             </div>
           ))}
@@ -767,27 +1126,35 @@ export function CheckoutPageClient() {
       <div className="flex flex-col border-t border-[#d6d6d6] pt-[8px]">
         <div className="flex items-center justify-between py-[8px] font-manrope text-[14px] text-black md:text-[16px]">
           <span>Subtotal</span>
-          <span className="font-bold">{formatUsd(totals.baseSubtotal)}</span>
+          <span className="font-bold">
+            {formatMoney(displaySubtotal, displayCurrency)}
+          </span>
         </div>
         <div className="flex items-center justify-between py-[8px] font-manrope text-[14px] text-[#008343] md:text-[16px]">
           <span>Discounts</span>
           <span className="font-bold">
-            {discountUsd > 0 ? `−${formatUsd(discountUsd)}` : formatUsd(0)}
+            {displayDiscount > 0
+              ? `−${formatMoney(displayDiscount, displayCurrency)}`
+              : formatMoney(0, displayCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between py-[8px] font-manrope text-[14px] text-black md:text-[16px]">
           <span>Shipping</span>
           <span className="font-bold">
-            {shippingUsd === 0 ? "Free" : formatUsd(shippingUsd)}
+            {displayShipping === 0
+              ? "Free"
+              : formatMoney(displayShipping, displayCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between py-[8px] font-manrope text-[14px] text-black md:text-[16px]">
           <span>Tax</span>
-          <span className="font-bold">{formatUsd(taxUsd)}</span>
+          <span className="font-bold">
+            {formatMoney(displayTax, displayCurrency)}
+          </span>
         </div>
         <div className="flex items-center justify-between border-t border-black pb-[8px] pt-[16px] font-manrope text-[20px] font-semibold leading-[28px] tracking-[-0.2px] text-black md:text-[24px] md:leading-[32px] md:tracking-[-0.24px]">
           <span>Total</span>
-          <span>{formatUsd(finalTotalUsd)}</span>
+          <span>{formatMoney(displayTotal, displayCurrency)}</span>
         </div>
       </div>
 
@@ -829,7 +1196,7 @@ export function CheckoutPageClient() {
         <span>
           {isPlacingOrder
             ? "Placing order..."
-            : `Place order · ${formatUsd(finalTotalUsd)}`}
+            : `Place order · ${formatMoney(displayTotal, displayCurrency)}`}
         </span>
         <img
           src="/images/icons/arrow-white.svg"
@@ -879,7 +1246,7 @@ export function CheckoutPageClient() {
             {`${mobileSummaryOpen ? "HIDE" : "SHOW"} ORDER SUMMARY · ${totals.itemCount} ${totals.itemCount === 1 ? "ITEM" : "ITEMS"} ${mobileSummaryOpen ? "▴" : "▾"}`}
           </span>
           <span className="font-manrope text-[14px] font-bold leading-[20px] text-black md:text-[16px] md:leading-[24px]">
-            {formatUsd(finalTotalUsd)}
+            {formatMoney(displayTotal, displayCurrency)}
           </span>
         </button>
 
@@ -1372,6 +1739,64 @@ export function CheckoutPageClient() {
                     onSelectMethod={setSelectedPaymentMethod}
                     paymentError={paymentError}
                     onClearError={() => setPaymentError(null)}
+                    onCreatePayPalOrder={async (method) => {
+                      const prepared = await prepareCartAndPaymentSession({
+                        targetCartId: cartId,
+                        providerId: method.provider_id,
+                        sessionData: {
+                          funding_source: method.funding_source,
+                          store_in_vault: hasSubscription,
+                        },
+                      })
+                      const orderId = String(
+                        (prepared.session.data as Record<string, unknown> | undefined)
+                          ?.order_id ??
+                          (prepared.session.data as Record<string, unknown> | undefined)
+                            ?.id ??
+                          ""
+                      ).trim()
+                      if (!orderId) {
+                        throw new Error("PayPal did not return an order ID.")
+                      }
+                      return orderId
+                    }}
+                    onApprovePayPalOrder={async () => {
+                      setIsPlacingOrder(true)
+                      setPaymentError(null)
+                      try {
+                        const completed = await medusa.store.cart.complete(cartId)
+                        if (completed.type === "order" && completed.order) {
+                          const firstName =
+                            fullName.trim().split(/\s+/)[0] || "there"
+                          finalizeOrderConfirmation({
+                            orderId: completed.order.id,
+                            displayId: completed.order.display_id
+                              ? `HL-${completed.order.display_id}`
+                              : completed.order.id.toUpperCase(),
+                            firstName,
+                            orderTotal: Number(
+                              completed.order.total ?? displayTotal
+                            ),
+                          })
+                          return
+                        }
+                        setPaymentError(
+                          (completed.type === "cart"
+                            ? completed.error?.message
+                            : undefined) ||
+                            "PayPal payment was approved, but the order could not be completed."
+                        )
+                      } catch (err) {
+                        setPaymentError(
+                          extractCheckoutErrorMessage(
+                            err,
+                            "Unable to finalize your PayPal order."
+                          )
+                        )
+                      } finally {
+                        setIsPlacingOrder(false)
+                      }
+                    }}
                   />
                 ) : (
                   <div className="border border-[#d6d6d6] bg-[#f8f8f8] p-[16px]">
@@ -1395,7 +1820,7 @@ export function CheckoutPageClient() {
                   <span>
                     {isPlacingOrder
                       ? "Placing order..."
-                      : `Place order · ${formatUsd(finalTotalUsd)}`}
+                      : `Place order · ${formatMoney(displayTotal, displayCurrency)}`}
                   </span>
                   <img
                     src="/images/icons/arrow-white.svg"

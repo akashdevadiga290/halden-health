@@ -487,6 +487,7 @@ type StoreProductImageRow = {
   handle?: string
   thumbnail?: string | null
   images?: Array<{ url?: string | null }> | null
+  variants?: Array<{ id?: string | null }> | null
 }
 
 /**
@@ -503,13 +504,16 @@ function isHttpImageUrl(value: string | null | undefined): value is string {
 async function fetchLiveStoreProductThumbnails(
   backendUrl: string,
   publishableKey: string
-): Promise<Map<string, { id?: string; thumbnail: string }>> {
-  const byHandle = new Map<string, { id?: string; thumbnail: string }>()
+): Promise<Map<string, { id?: string; variantId?: string; thumbnail: string }>> {
+  const byHandle = new Map<
+    string,
+    { id?: string; variantId?: string; thumbnail: string }
+  >()
   try {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 8000)
     const res = await fetch(
-      `${backendUrl}/store/products?limit=60&fields=id,handle,thumbnail,images.url`,
+      `${backendUrl}/store/products?limit=60&fields=id,handle,thumbnail,images.url,*variants.id`,
       {
         headers: { "x-publishable-api-key": publishableKey },
         next: { revalidate: 300 },
@@ -536,9 +540,13 @@ async function fetchLiveStoreProductThumbnails(
       const liveThumb = isHttpImageUrl(product.thumbnail)
         ? product.thumbnail.trim()
         : firstImage?.trim() ?? ""
-      if (liveThumb) {
+      const firstVariantId =
+        product.variants?.find((variant) => Boolean(variant?.id))?.id ??
+        undefined
+      if (liveThumb || firstVariantId) {
         byHandle.set(handle, {
           id: product.id,
+          variantId: firstVariantId ?? undefined,
           thumbnail: liveThumb,
         })
       }
@@ -550,20 +558,20 @@ async function fetchLiveStoreProductThumbnails(
 }
 
 /**
- * Merges live Medusa `/store/products` thumbnails onto fallback catalog entries so
- * real R2 images still render if Meilisearch is unconfigured or out of sync.
+ * Merges live Medusa `/store/products` thumbnails and variant IDs onto catalog entries so
+ * real R2 images and real Medusa cart creation still work if Meilisearch is unconfigured or stale.
  */
 function mergeThumbnailsOntoCatalog(
   items: ShopProductItem[],
-  liveThumbnails: Map<string, { id?: string; thumbnail: string }>
+  liveThumbnails: Map<
+    string,
+    { id?: string; variantId?: string; thumbnail: string }
+  >
 ): ShopProductItem[] {
   if (liveThumbnails.size === 0) {
     return items
   }
   return items.map((item) => {
-    if (isHttpImageUrl(item.thumbnail)) {
-      return item
-    }
     const live = liveThumbnails.get(item.handle)
     if (!live) {
       return item
@@ -571,7 +579,10 @@ function mergeThumbnailsOntoCatalog(
     return {
       ...item,
       id: live.id || item.id,
-      thumbnail: live.thumbnail,
+      variantId: item.variantId || live.variantId,
+      thumbnail: isHttpImageUrl(item.thumbnail)
+        ? item.thumbnail
+        : live.thumbnail || item.thumbnail,
     }
   })
 }
@@ -695,7 +706,7 @@ export async function fetchShopCatalog(): Promise<ShopProductItem[]> {
     }
   })
 
-  if (mapped.some((item) => !isHttpImageUrl(item.thumbnail))) {
+  if (mapped.some((item) => !isHttpImageUrl(item.thumbnail) || !item.variantId)) {
     const liveThumbnails = await fetchLiveStoreProductThumbnails(
       backendUrl,
       publishableKey

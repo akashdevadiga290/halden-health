@@ -392,7 +392,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
             process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY,
         },
         body: JSON.stringify({
-          product_handles: nextItems.map((item) => item.handle).filter(Boolean),
+          products: nextItems
+            .map((item) => ({ handle: item.handle }))
+            .filter((entry) => Boolean(entry.handle)),
         }),
       })
       if (!response.ok) {

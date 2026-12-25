@@ -41,6 +41,37 @@ const COUNTRY_OPTIONS: CountryOption[] = [
   { code: "AU", label: "Australia" },
 ]
 
+type StoreRegionRecord = {
+  id: string
+  name?: string
+  currency_code?: string
+  countries?: Array<{ iso_2?: string | null }> | null
+}
+
+/**
+ * Extracts a human-readable error message from Medusa SDK or fetch errors.
+ */
+function extractCheckoutErrorMessage(
+  err: unknown,
+  fallbackMessage: string
+): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim()
+  }
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof (err as { message?: unknown }).message === "string"
+  ) {
+    const msg = (err as { message: string }).message.trim()
+    if (msg) {
+      return msg
+    }
+  }
+  return fallbackMessage
+}
+
 /**
  * Formats a USD dollar figure to two decimal places for checkout order summaries.
  */
@@ -115,8 +146,120 @@ export function CheckoutPageClient() {
   const [consentAccepted, setConsentAccepted] = React.useState(true)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
     React.useState<CheckoutPaymentOption | null>(null)
+  const [activeRegionId, setActiveRegionId] = React.useState<string | null>(
+    null
+  )
+  const [regions, setRegions] = React.useState<StoreRegionRecord[]>([])
   const [paymentError, setPaymentError] = React.useState<string | null>(null)
   const [isPlacingOrder, setIsPlacingOrder] = React.useState(false)
+
+  /**
+   * Loads Medusa store regions once when a publishable key is configured so checkout
+   * can map any selected shipping country code to its matching backend region ID.
+   */
+  React.useEffect(() => {
+    const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
+    if (!publishableKey) {
+      return
+    }
+    let active = true
+    const backendUrl = getBackendUrl()
+    void fetch(`${backendUrl}/store/regions?limit=50`, {
+      headers: { "x-publishable-api-key": publishableKey },
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          return
+        }
+        const payload = (await res.json()) as {
+          regions?: StoreRegionRecord[]
+        }
+        if (active && Array.isArray(payload.regions)) {
+          setRegions(payload.regions)
+        }
+      })
+      .catch(() => {
+        // Leave regions empty when backend is unreachable
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  /**
+   * Ensures the active Medusa cart uses the region matching targetCountryCode
+   * before updating the shipping address or loading region-filtered payment methods.
+   */
+  const syncCartRegionForCountry = React.useCallback(
+    async (
+      targetCartId: string,
+      targetCountryCode: string
+    ): Promise<
+      { ok: true; regionId: string | null } | { ok: false; error: string }
+    > => {
+      const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
+      if (!publishableKey) {
+        return { ok: true, regionId: null }
+      }
+      const normalizedCountry = targetCountryCode.trim().toLowerCase()
+      let availableRegions = regions
+
+      if (availableRegions.length === 0) {
+        try {
+          const res = await fetch(
+            `${getBackendUrl()}/store/regions?limit=50`,
+            {
+              headers: { "x-publishable-api-key": publishableKey },
+            }
+          )
+          if (res.ok) {
+            const payload = (await res.json()) as {
+              regions?: StoreRegionRecord[]
+            }
+            if (Array.isArray(payload.regions)) {
+              availableRegions = payload.regions
+              setRegions(payload.regions)
+            }
+          }
+        } catch {
+          // Proceed and let cart update report any network failure
+        }
+      }
+
+      if (availableRegions.length === 0) {
+        return { ok: true, regionId: activeRegionId }
+      }
+
+      const matchedRegion = availableRegions.find((region) =>
+        (region.countries ?? []).some(
+          (country) => country?.iso_2?.toLowerCase() === normalizedCountry
+        )
+      )
+
+      if (!matchedRegion) {
+        const supportedNames = availableRegions
+          .map((region) => region.name)
+          .filter(Boolean)
+          .join(", ")
+        return {
+          ok: false,
+          error: supportedNames
+            ? `Shipping to ${targetCountryCode.toUpperCase()} is not currently available. Supported regions: ${supportedNames}.`
+            : `Shipping to ${targetCountryCode.toUpperCase()} is not currently supported.`,
+        }
+      }
+
+      if (activeRegionId !== matchedRegion.id) {
+        await medusa.store.cart.update(targetCartId, {
+          region_id: matchedRegion.id,
+        })
+        setActiveRegionId(matchedRegion.id)
+      }
+
+      return { ok: true, regionId: matchedRegion.id }
+    },
+    [activeRegionId, regions]
+  )
 
   React.useEffect(() => {
     let active = true
@@ -359,9 +502,21 @@ export function CheckoutPageClient() {
           }
         }
       }
+      if (cartId && process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY) {
+        const regionSync = await syncCartRegionForCountry(cartId, countryCode)
+        if (!regionSync.ok) {
+          setDeliveryError(regionSync.error)
+          return
+        }
+      }
       setActiveStep(3)
-    } catch {
-      setActiveStep(3)
+    } catch (err) {
+      setDeliveryError(
+        extractCheckoutErrorMessage(
+          err,
+          "Unable to update shipping region for the selected country."
+        )
+      )
     } finally {
       setIsValidatingDelivery(false)
     }
@@ -413,6 +568,13 @@ export function CheckoutPageClient() {
 
     if (cartId && process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY) {
       try {
+        const regionSync = await syncCartRegionForCountry(cartId, countryCode)
+        if (!regionSync.ok) {
+          setPaymentError(regionSync.error)
+          setIsPlacingOrder(false)
+          return
+        }
+
         await medusa.store.cart.update(cartId, {
           email: email.trim(),
           shipping_address: {
@@ -434,9 +596,23 @@ export function CheckoutPageClient() {
           resolvedDisplayId = completed.order.display_id
             ? `HL-${completed.order.display_id}`
             : completed.order.id.toUpperCase()
+        } else {
+          setPaymentError(
+            (completed.type === "cart" ? completed.error?.message : undefined) ||
+              "Order could not be completed. Please review your delivery and payment details."
+          )
+          setIsPlacingOrder(false)
+          return
         }
-      } catch {
-        // Fallback cleanly when backend payment session is running in local demo mode
+      } catch (err) {
+        setPaymentError(
+          extractCheckoutErrorMessage(
+            err,
+            "Unable to place your order right now. Your cart has been preserved."
+          )
+        )
+        setIsPlacingOrder(false)
+        return
       }
     }
 
@@ -1188,6 +1364,7 @@ export function CheckoutPageClient() {
 
                 {cartId ? (
                   <PaymentMethodPicker
+                    key={`${cartId}-${activeRegionId ?? "default"}`}
                     cartId={cartId}
                     selectedMethodId={selectedPaymentMethod?.id}
                     consentAccepted={consentAccepted}

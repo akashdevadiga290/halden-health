@@ -11,10 +11,9 @@ import { cn } from "@/lib/cn"
 import {
   buildCustomerAuthHeaders,
   fetchSignedInCustomer,
-  readStoredAuthToken,
   signOutCustomerSession,
 } from "@/lib/customer-session"
-import { getBackendUrl, medusa } from "@/lib/medusa"
+import { getClientApiBaseUrl, medusa } from "@/lib/medusa"
 import type { HttpTypes } from "@medusajs/types"
 import {
   buildDailyScheduleFromItems,
@@ -251,7 +250,7 @@ export function CheckoutPageClient() {
       return
     }
     let active = true
-    const backendUrl = getBackendUrl()
+    const backendUrl = getClientApiBaseUrl()
     void fetch(`${backendUrl}/store/regions?limit=50`, {
       headers: { "x-publishable-api-key": publishableKey },
     })
@@ -295,7 +294,7 @@ export function CheckoutPageClient() {
       if (availableRegions.length === 0) {
         try {
           const res = await fetch(
-            `${getBackendUrl()}/store/regions?limit=50`,
+            `${getClientApiBaseUrl()}/store/regions?limit=50`,
             {
               headers: { "x-publishable-api-key": publishableKey },
             }
@@ -527,7 +526,7 @@ export function CheckoutPageClient() {
         throw new Error(regionSync.error)
       }
 
-      if (readStoredAuthToken()) {
+      if (isSignedInCustomer) {
         try {
           await medusa.store.cart.transferCart(
             params.targetCartId,
@@ -535,7 +534,7 @@ export function CheckoutPageClient() {
             buildCustomerAuthHeaders()
           )
         } catch {
-          // Ignore if cart is already attached to this customer or backend lacks cookie session
+          // Ignore if cart is already attached to this customer
         }
       }
 
@@ -597,6 +596,7 @@ export function CheckoutPageClient() {
       postcode,
       stateProvince,
       syncCartRegionForCountry,
+      isSignedInCustomer,
     ]
   )
 
@@ -689,7 +689,7 @@ export function CheckoutPageClient() {
       return
     }
 
-    const backendUrl = getBackendUrl()
+    const backendUrl = getClientApiBaseUrl()
     const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
     try {
       const headers: Record<string, string> = {
@@ -752,7 +752,7 @@ export function CheckoutPageClient() {
       setMagicLinkStatus("Enter a valid email address first.")
       return
     }
-    const backendUrl = getBackendUrl()
+    const backendUrl = getClientApiBaseUrl()
     const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
     try {
       const headers: Record<string, string> = {
@@ -796,7 +796,7 @@ export function CheckoutPageClient() {
     }
 
     setIsValidatingDelivery(true)
-    const backendUrl = getBackendUrl()
+    const backendUrl = getClientApiBaseUrl()
     const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
     try {
       if (publishableKey) {
@@ -1815,6 +1815,7 @@ export function CheckoutPageClient() {
                   <PaymentMethodPicker
                     key={`${cartId}-${activeRegionId ?? "default"}`}
                     cartId={cartId}
+                    backendUrl={getClientApiBaseUrl()}
                     selectedMethodId={selectedPaymentMethod?.id}
                     consentAccepted={consentAccepted}
                     onConsentChange={setConsentAccepted}

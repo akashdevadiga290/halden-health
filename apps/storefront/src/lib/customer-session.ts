@@ -1,4 +1,4 @@
-import { getBackendUrl, medusa } from "@/lib/medusa"
+import { getClientApiBaseUrl, medusa } from "@/lib/medusa"
 
 export type SignedInCustomerAddress = {
   id?: string | null
@@ -46,7 +46,7 @@ type RawMedusaCustomer = {
   addresses?: RawMedusaAddress[] | null
 }
 
-const TOKEN_STORAGE_KEYS = ["medusa_auth_token", "halden_auth_token"] as const
+// Auth tokens are stored strictly in server-managed httpOnly cookies via /api/auth/session.
 
 /**
  * Returns an empty guest profile when no authenticated customer session is active.
@@ -119,93 +119,110 @@ function normalizeCustomerRecord(
 }
 
 /**
- * Reads any locally persisted JWT auth token stored after magic-link or password sign-in.
+ * Legacy localStorage keys removed on sign-out so no stale client-side JWTs linger.
  */
-export function readStoredAuthToken(): string | null {
+const LEGACY_TOKEN_STORAGE_KEYS = [
+  "medusa_auth_token",
+  "halden_auth_token",
+] as const
+
+/**
+ * Clears any legacy JWT keys from browser `localStorage`.
+ */
+function clearLegacyLocalStorageTokens(): void {
   if (typeof window === "undefined") {
-    return null
+    return
   }
-  for (const key of TOKEN_STORAGE_KEYS) {
+  for (const key of LEGACY_TOKEN_STORAGE_KEYS) {
     try {
-      const value = window.localStorage.getItem(key)
-      if (value && value.trim()) {
-        return value.trim()
-      }
+      window.localStorage.removeItem(key)
     } catch {
       // Ignore storage access restrictions
     }
   }
-  return null
 }
 
 /**
- * Builds request headers for authenticated customer store API requests.
+ * Reads any persisted cart ID so guest carts can be attached to the customer on sign-in.
+ */
+function readPersistedCartId(): string | null {
+  if (typeof window === "undefined") {
+    return null
+  }
+  try {
+    const raw = window.localStorage.getItem("halden_cart_id")
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null
+    return typeof parsed === "string" && parsed.trim() ? parsed.trim() : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Transfers an existing guest cart to the currently authenticated customer through the
+ * same-origin `httpOnly` cookie proxy.
+ */
+async function transferActiveGuestCart(): Promise<void> {
+  const cartId = readPersistedCartId()
+  if (!cartId) {
+    return
+  }
+  try {
+    await medusa.store.cart.transferCart(
+      cartId,
+      {},
+      buildCustomerAuthHeaders()
+    )
+  } catch {
+    // Ignore stale or already-transferred carts
+  }
+}
+
+/**
+ * Builds request headers for customer store API requests. Auth JWTs live in an `httpOnly`
+ * cookie attached server-side by `/api/medusa`, so no bearer token is stored in JS.
  */
 export function buildCustomerAuthHeaders(
   extra: Record<string, string> = {}
 ): Record<string, string> {
   const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
-  const token = readStoredAuthToken()
   return {
     ...(publishableKey ? { "x-publishable-api-key": publishableKey } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extra,
   }
 }
 
 /**
- * Persists a customer bearer JWT token locally and exchanges it for a Medusa session cookie.
+ * Stores a customer JWT in an `httpOnly`, `Secure`, `SameSite=Lax` cookie via the Next.js
+ * `/api/auth/session` route and transfers any existing guest cart to that customer.
  */
 export async function persistCustomerAuthToken(token: string): Promise<void> {
   const trimmed = token.trim()
+  clearLegacyLocalStorageTokens()
+
   if (!trimmed) {
     return
   }
 
+  const cartId = readPersistedCartId()
   if (typeof window !== "undefined") {
     try {
-      window.localStorage.setItem("medusa_auth_token", trimmed)
+      await fetch("/api/auth/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          token: trimmed,
+          ...(cartId ? { cart_id: cartId } : {}),
+        }),
+      })
+      return
     } catch {
-      // Ignore storage errors
+      // Fall through to best-effort cart transfer
     }
   }
 
-  try {
-    const backendUrl = getBackendUrl()
-    const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
-    await fetch(`${backendUrl}/auth/session`, {
-      method: "POST",
-      headers: {
-        ...(publishableKey ? { "x-publishable-api-key": publishableKey } : {}),
-        Authorization: `Bearer ${trimmed}`,
-      },
-      credentials: "include",
-    })
-  } catch {
-    // Token still remains valid in localStorage as bearer fallback
-  }
-
-  if (typeof window !== "undefined") {
-    try {
-      const rawCartId = window.localStorage.getItem("halden_cart_id")
-      const cartId = rawCartId ? (JSON.parse(rawCartId) as unknown) : null
-      if (typeof cartId === "string" && cartId.trim()) {
-        const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
-        await medusa.store.cart.transferCart(
-          cartId.trim(),
-          {},
-          {
-            ...(publishableKey
-              ? { "x-publishable-api-key": publishableKey }
-              : {}),
-            Authorization: `Bearer ${trimmed}`,
-          }
-        )
-      }
-    } catch {
-      // Ignore stale or already-transferred carts during sign-in
-    }
-  }
+  await transferActiveGuestCart()
 }
 
 /**
@@ -231,15 +248,36 @@ export async function signInCustomerWithPassword(input: {
   const email = input.email.trim().toLowerCase()
   const password = input.password
 
-  const loginResult = await medusa.auth.login("customer", "emailpass", {
-    email,
-    password,
+  const res = await fetch(`${getClientApiBaseUrl()}/auth/customer/emailpass`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ email, password }),
   })
 
-  if (typeof loginResult === "string" && loginResult.trim()) {
-    await persistCustomerAuthToken(loginResult)
-  } else if (typeof loginResult !== "string") {
-    throw new Error("Additional verification step required to sign in.")
+  if (!res.ok) {
+    let msg = "Incorrect email or password."
+    try {
+      const errBody = (await res.json()) as { message?: string }
+      if (errBody?.message) {
+        msg = errBody.message
+      }
+    } catch {
+      // Keep default error message
+    }
+    throw new Error(msg)
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    token?: string
+    authenticated?: boolean
+  }
+
+  if (typeof data.token === "string" && data.token.trim()) {
+    await persistCustomerAuthToken(data.token)
+  } else {
+    clearLegacyLocalStorageTokens()
+    await transferActiveGuestCart()
   }
 
   const profile = await fetchSignedInCustomer()
@@ -293,7 +331,9 @@ export async function requestSignupVerificationCode(input: {
   email: string
   firstName?: string
 }): Promise<{ sent: boolean; expiresInMinutes: number }> {
-  const res = await fetch(`${getBackendUrl()}/store/auth/verify-email/request`, {
+  const res = await fetch(
+    `${getClientApiBaseUrl()}/store/auth/verify-email/request`,
+    {
     method: "POST",
     headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
     credentials: "include",
@@ -333,7 +373,9 @@ export async function confirmSignupVerificationCode(input: {
   password: string
   code: string
 }): Promise<SignedInCustomerProfile> {
-  const res = await fetch(`${getBackendUrl()}/store/auth/verify-email/confirm`, {
+  const res = await fetch(
+    `${getClientApiBaseUrl()}/store/auth/verify-email/confirm`,
+    {
     method: "POST",
     headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
     credentials: "include",
@@ -358,10 +400,14 @@ export async function confirmSignupVerificationCode(input: {
   }
   const data = (await res.json()) as {
     token?: string
+    authenticated?: boolean
     customer?: RawMedusaCustomer
   }
-  if (data.token) {
+  if (typeof data.token === "string" && data.token.trim()) {
     await persistCustomerAuthToken(data.token)
+  } else if (data.authenticated) {
+    clearLegacyLocalStorageTokens()
+    await transferActiveGuestCart()
   }
   const profile = await fetchSignedInCustomer()
   if (profile.isSignedIn) {
@@ -377,7 +423,7 @@ export async function requestCustomerMagicLink(input: {
   email: string
   redirectPath?: string
 }): Promise<{ sent: boolean; expiresInMinutes: number }> {
-  const backendUrl = getBackendUrl()
+  const backendUrl = getClientApiBaseUrl()
   const res = await fetch(`${backendUrl}/store/auth/magic-link`, {
     method: "POST",
     headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -417,7 +463,7 @@ export async function requestCustomerMagicLink(input: {
 export async function verifyCustomerMagicLinkToken(
   token: string
 ): Promise<SignedInCustomerProfile> {
-  const backendUrl = getBackendUrl()
+  const backendUrl = getClientApiBaseUrl()
   const res = await fetch(`${backendUrl}/store/auth/magic-link/verify`, {
     method: "POST",
     headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -440,10 +486,14 @@ export async function verifyCustomerMagicLinkToken(
 
   const data = (await res.json()) as {
     token?: string
+    authenticated?: boolean
     customer?: RawMedusaCustomer
   }
-  if (data.token) {
+  if (typeof data.token === "string" && data.token.trim()) {
     await persistCustomerAuthToken(data.token)
+  } else if (data.authenticated) {
+    clearLegacyLocalStorageTokens()
+    await transferActiveGuestCart()
   }
 
   const profile = await fetchSignedInCustomer()
@@ -471,33 +521,14 @@ export async function requestCustomerPasswordReset(
 }
 
 /**
- * Fetches the currently authenticated Medusa customer (`GET /store/customers/me`) using either
- * active session cookies or a stored bearer JWT token, returning a guest profile if signed out.
+ * Fetches the currently authenticated Medusa customer (`GET /store/customers/me`) using the
+ * server-managed `httpOnly` cookie via `/api/medusa`, returning a guest profile if signed out.
  */
 export async function fetchSignedInCustomer(): Promise<SignedInCustomerProfile> {
   const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
 
-  if (publishableKey) {
-    try {
-      const sdkResponse = (await medusa.store.customer.retrieve({
-        fields: "+addresses",
-      })) as { customer?: RawMedusaCustomer }
-      const normalized = normalizeCustomerRecord(sdkResponse?.customer)
-      if (normalized.isSignedIn) {
-        return normalized
-      }
-    } catch {
-      // Continue to check bearer token or direct session cookie request
-    }
-  }
-
-  const token = readStoredAuthToken()
-  if (!token && !publishableKey) {
-    return buildGuestCustomerProfile()
-  }
-
   try {
-    const backendUrl = getBackendUrl()
+    const backendUrl = getClientApiBaseUrl()
     const res = await fetch(
       `${backendUrl}/store/customers/me?fields=%2Baddresses`,
       {
@@ -514,21 +545,35 @@ export async function fetchSignedInCustomer(): Promise<SignedInCustomerProfile> 
     const payload = (await res.json()) as { customer?: RawMedusaCustomer }
     return normalizeCustomerRecord(payload?.customer)
   } catch {
+    if (publishableKey) {
+      try {
+        const sdkResponse = (await medusa.store.customer.retrieve({
+          fields: "+addresses",
+        })) as { customer?: RawMedusaCustomer }
+        return normalizeCustomerRecord(sdkResponse?.customer)
+      } catch {
+        return buildGuestCustomerProfile()
+      }
+    }
     return buildGuestCustomerProfile()
   }
 }
 
 /**
- * Signs out the active customer session and removes any stored bearer auth tokens.
+ * Signs out the active customer by clearing the `httpOnly` session cookie server-side
+ * and removing any legacy localStorage token keys.
  */
 export async function signOutCustomerSession(): Promise<void> {
-  if (typeof window !== "undefined") {
-    for (const key of TOKEN_STORAGE_KEYS) {
-      try {
-        window.localStorage.removeItem(key)
-      } catch {
-        // Ignore storage errors
-      }
+  clearLegacyLocalStorageTokens()
+  if (typeof window !== "undefined" && process.env.NODE_ENV !== "test") {
+    try {
+      await fetch("/api/auth/session", {
+        method: "DELETE",
+        credentials: "include",
+      })
+      return
+    } catch {
+      // Fall through to best-effort SDK logout
     }
   }
   try {

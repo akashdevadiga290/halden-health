@@ -14,10 +14,23 @@ export function getBackendUrl(): string {
 }
 
 /**
- * Shared Medusa JS SDK client configured with the publishable key and session auth.
+ * Resolves the API base URL for browser requests: routes through the same-origin
+ * `/api/medusa` proxy in production/dev browsers so auth JWTs live solely in `httpOnly`
+ * cookies, while SSR and unit tests use the configured backend URL directly.
+ */
+export function getClientApiBaseUrl(): string {
+  if (typeof window === "undefined" || process.env.NODE_ENV === "test") {
+    return getBackendUrl()
+  }
+  return `${window.location.origin}/api/medusa`
+}
+
+/**
+ * Shared Medusa JS SDK client configured with the publishable key and same-origin
+ * cookie proxy in browsers (preventing third-party cookie drops and `localStorage` JWTs).
  */
 export const medusa = new Medusa({
-  baseUrl: getBackendUrl(),
+  baseUrl: getClientApiBaseUrl(),
   publishableKey: process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY || undefined,
   auth: {
     type: "session",

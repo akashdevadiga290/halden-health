@@ -3,7 +3,7 @@ import {
   fetchSignedInCustomer,
   type SignedInCustomerProfile,
 } from "@/lib/customer-session"
-import { getBackendUrl, medusa } from "@/lib/medusa"
+import { getClientApiBaseUrl, medusa } from "@/lib/medusa"
 import { buildFallbackShopCatalog, type ShopProductItem } from "@/lib/shop-catalog"
 
 export type SubscriptionItemRecord = {
@@ -264,7 +264,7 @@ export async function loadAccountDashboardData(): Promise<AccountDashboardPayloa
     }
   }
 
-  const backendUrl = getBackendUrl()
+  const backendUrl = getClientApiBaseUrl()
   const headers = buildCustomerAuthHeaders()
 
   const [subsResult, ordersResult, exportResult] = await Promise.allSettled([
@@ -402,7 +402,7 @@ export async function skipCustomerSubscription(
   subscriptionId: string
 ): Promise<CustomerSubscriptionRecord> {
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/skip`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/skip`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -428,7 +428,7 @@ export async function pauseCustomerSubscription(
   pauseUntil.setMonth(pauseUntil.getMonth() + months)
 
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/pause`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/pause`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -450,7 +450,7 @@ export async function resumeCustomerSubscription(
   subscriptionId: string
 ): Promise<CustomerSubscriptionRecord> {
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/resume`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/resume`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -473,7 +473,7 @@ export async function updateCustomerSubscriptionCadence(
   cadenceDays: 30 | 60 | 90
 ): Promise<CustomerSubscriptionRecord> {
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/cadence`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/cadence`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -499,7 +499,7 @@ export async function updateCustomerSubscriptionPaymentMethod(
   savedPaymentMethodToken: string
 ): Promise<CustomerSubscriptionRecord> {
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/payment-method`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/payment-method`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -531,7 +531,7 @@ export async function cancelCustomerSubscription(
   }
 ): Promise<CustomerSubscriptionRecord> {
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/cancel`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/cancel`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -555,7 +555,7 @@ export async function reactivateCustomerSubscription(
   subscriptionId: string
 ): Promise<CustomerSubscriptionRecord> {
   const res = await fetch(
-    `${getBackendUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/reactivate`,
+    `${getClientApiBaseUrl()}/store/subscriptions/${encodeURIComponent(subscriptionId)}/reactivate`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -588,7 +588,7 @@ export async function requestCustomerEmailChangeCode(
   newEmail: string
 ): Promise<{ sent: boolean; expiresInMinutes: number }> {
   const res = await fetch(
-    `${getBackendUrl()}/store/customers/me/email-change/request`,
+    `${getClientApiBaseUrl()}/store/customers/me/email-change/request`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -619,7 +619,7 @@ export async function confirmCustomerEmailChangeCode(
   code: string
 ): Promise<{ email: string }> {
   const res = await fetch(
-    `${getBackendUrl()}/store/customers/me/email-change/confirm`,
+    `${getClientApiBaseUrl()}/store/customers/me/email-change/confirm`,
     {
       method: "POST",
       headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
@@ -692,7 +692,7 @@ export async function changeCustomerPassword(payload: {
   currentPassword: string
   newPassword: string
 }): Promise<void> {
-  const res = await fetch(`${getBackendUrl()}/store/customers/me/password`, {
+  const res = await fetch(`${getClientApiBaseUrl()}/store/customers/me/password`, {
     method: "POST",
     headers: buildCustomerAuthHeaders({ "Content-Type": "application/json" }),
     credentials: "include",
@@ -712,7 +712,7 @@ export async function changeCustomerPassword(payload: {
  * Fetches and returns the customer's GDPR portable JSON data payload for download.
  */
 export async function fetchCustomerGdprExport(): Promise<string> {
-  const res = await fetch(`${getBackendUrl()}/store/customers/me/data-export`, {
+  const res = await fetch(`${getClientApiBaseUrl()}/store/customers/me/data-export`, {
     method: "GET",
     headers: buildCustomerAuthHeaders(),
     credentials: "include",
@@ -730,7 +730,7 @@ export async function fetchCustomerGdprExport(): Promise<string> {
  * Deletes the customer's quiz responses and health profile while retaining accounting order records.
  */
 export async function deleteCustomerHealthData(): Promise<void> {
-  const res = await fetch(`${getBackendUrl()}/store/customers/me/health-data`, {
+  const res = await fetch(`${getClientApiBaseUrl()}/store/customers/me/health-data`, {
     method: "DELETE",
     headers: buildCustomerAuthHeaders(),
     credentials: "include",

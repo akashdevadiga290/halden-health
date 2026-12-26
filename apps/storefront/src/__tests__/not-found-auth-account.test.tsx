@@ -42,6 +42,7 @@ const medusaMock = vi.hoisted(() => ({
 
 vi.mock("@/lib/medusa", () => ({
   getBackendUrl: () => "http://localhost:9000",
+  getClientApiBaseUrl: () => "http://localhost:9000",
   medusa: medusaMock,
 }))
 
@@ -189,9 +190,7 @@ describe("404, 500, Sign In, Magic Link, and Account UI", () => {
     await waitFor(() => {
       expect(routerReplaceMock).toHaveBeenCalledWith("/account")
     })
-    expect(window.localStorage.getItem("medusa_auth_token")).toBe(
-      "jwt_magic_123"
-    )
+    expect(window.localStorage.getItem("medusa_auth_token")).toBeNull()
   })
 
   it("redirects signed-out visitors from /account to /account/sign-in", async () => {
@@ -480,9 +479,7 @@ describe("404, 500, Sign In, Magic Link, and Account UI", () => {
     await waitFor(() => {
       expect(routerReplaceMock).toHaveBeenCalledWith("/account")
     })
-    expect(window.localStorage.getItem("medusa_auth_token")).toBe(
-      "jwt_signup_otp_123"
-    )
+    expect(window.localStorage.getItem("medusa_auth_token")).toBeNull()
   })
 
   it("opens Orders by default when customer has no subscriptions and signs out to /", async () => {

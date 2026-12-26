@@ -200,34 +200,46 @@ const SYSTEM_DEFAULT_METHOD: PaymentMethodDefinition = {
   non_subscription_reason: null,
 }
 
+const KNOWN_GATEWAY_PROVIDER_IDS: readonly string[] = [
+  "pp_stripe_stripe",
+  "pp_paypal_paypal",
+  "pp_razorpay_razorpay",
+]
+
 /**
- * Authoritative mapping from Medusa region country/currency codes to allowed
- * payment provider IDs: US and UK use Stripe + PayPal; India uses Razorpay.
+ * Resolves payment provider IDs for a cart's region without restricting gateways to a single
+ * country. Whenever non-system providers are linked on the region (configured via Medusa Admin
+ * Settings -> Regions), every linked provider is returned regardless of country or currency.
+ * Falls back to regional defaults only when no non-system providers are linked.
  */
 export function resolveExpectedRegionProviders(input: {
   currency_code?: string | null
   country_codes?: string[]
   region_payment_providers?: string[]
 }): string[] {
-  const currency = (input.currency_code ?? "usd").toLowerCase()
-  const countries = (input.country_codes ?? []).map((c) => c.toLowerCase())
-  const configured = (input.region_payment_providers ?? []).filter(Boolean)
-
-  let regionalDefaults: string[]
-  if (currency === "inr" || countries.includes("in")) {
-    regionalDefaults = ["pp_razorpay_razorpay"]
-  } else {
-    regionalDefaults = ["pp_stripe_stripe", "pp_paypal_paypal"]
-  }
-
+  const configured = Array.from(
+    new Set((input.region_payment_providers ?? []).filter(Boolean))
+  )
   const configuredNonSystem = configured.filter(
     (id) => id !== "pp_system_default"
   )
+
   if (configuredNonSystem.length > 0) {
-    return regionalDefaults.filter((id) => configuredNonSystem.includes(id))
+    const orderedKnown = KNOWN_GATEWAY_PROVIDER_IDS.filter((id) =>
+      configuredNonSystem.includes(id)
+    )
+    const extras = configuredNonSystem.filter(
+      (id) => !KNOWN_GATEWAY_PROVIDER_IDS.includes(id)
+    )
+    return [...orderedKnown, ...extras]
   }
 
-  return regionalDefaults
+  const currency = (input.currency_code ?? "usd").toLowerCase()
+  const countries = (input.country_codes ?? []).map((c) => c.toLowerCase())
+  if (currency === "inr" || countries.includes("in")) {
+    return ["pp_razorpay_razorpay"]
+  }
+  return ["pp_stripe_stripe", "pp_paypal_paypal"]
 }
 
 /**

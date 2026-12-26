@@ -200,57 +200,34 @@ const SYSTEM_DEFAULT_METHOD: PaymentMethodDefinition = {
   non_subscription_reason: null,
 }
 
-export const PAYMENT_ADAPTER_PROVIDER_IDS = {
-  stripe: "pp_stripe_stripe",
-  paypal: "pp_paypal_paypal",
-  razorpay: "pp_razorpay_razorpay",
-} as const
-
-export type ToggleablePaymentAdapterId = keyof typeof PAYMENT_ADAPTER_PROVIDER_IDS
-
-const KNOWN_GATEWAY_PROVIDER_IDS: readonly string[] = [
-  PAYMENT_ADAPTER_PROVIDER_IDS.stripe,
-  PAYMENT_ADAPTER_PROVIDER_IDS.paypal,
-  PAYMENT_ADAPTER_PROVIDER_IDS.razorpay,
-]
-
 /**
- * Resolves enabled payment provider IDs for a region. Whenever non-system providers are
- * linked on the region (controlled globally from Admin Integrations toggles), every linked
- * gateway is returned regardless of country or currency. Falls back to regional defaults only
- * when a region has no linked non-system providers.
+ * Authoritative mapping from Medusa region country/currency codes to allowed
+ * payment provider IDs: US and UK use Stripe + PayPal; India uses Razorpay.
  */
 export function resolveExpectedRegionProviders(input: {
   currency_code?: string | null
   country_codes?: string[]
   region_payment_providers?: string[]
 }): string[] {
-  const configured = Array.from(
-    new Set((input.region_payment_providers ?? []).filter(Boolean))
-  )
+  const currency = (input.currency_code ?? "usd").toLowerCase()
+  const countries = (input.country_codes ?? []).map((c) => c.toLowerCase())
+  const configured = (input.region_payment_providers ?? []).filter(Boolean)
+
+  let regionalDefaults: string[]
+  if (currency === "inr" || countries.includes("in")) {
+    regionalDefaults = ["pp_razorpay_razorpay"]
+  } else {
+    regionalDefaults = ["pp_stripe_stripe", "pp_paypal_paypal"]
+  }
+
   const configuredNonSystem = configured.filter(
     (id) => id !== "pp_system_default"
   )
-
   if (configuredNonSystem.length > 0) {
-    const orderedKnown = KNOWN_GATEWAY_PROVIDER_IDS.filter((id) =>
-      configuredNonSystem.includes(id)
-    )
-    const extras = configuredNonSystem.filter(
-      (id) => !KNOWN_GATEWAY_PROVIDER_IDS.includes(id)
-    )
-    return [...orderedKnown, ...extras]
+    return regionalDefaults.filter((id) => configuredNonSystem.includes(id))
   }
 
-  const currency = (input.currency_code ?? "usd").toLowerCase()
-  const countries = (input.country_codes ?? []).map((c) => c.toLowerCase())
-  if (currency === "inr" || countries.includes("in")) {
-    return [PAYMENT_ADAPTER_PROVIDER_IDS.razorpay]
-  }
-  return [
-    PAYMENT_ADAPTER_PROVIDER_IDS.stripe,
-    PAYMENT_ADAPTER_PROVIDER_IDS.paypal,
-  ]
+  return regionalDefaults
 }
 
 /**

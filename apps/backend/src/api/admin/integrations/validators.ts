@@ -22,20 +22,8 @@ export const SyncSanityProductsSchema = z.object({
   product_ids: z.array(z.string().min(1)).optional(),
 })
 
-/**
- * Body validator for enabling or disabling a payment provider globally across all regions.
- */
-export const TogglePaymentProviderSchema = z.object({
-  provider: z.enum(["stripe", "paypal", "razorpay"]),
-  enabled: z.boolean(),
-})
-
 export type AdminIntegrationsListQuery = z.infer<
   typeof AdminIntegrationsListQuerySchema
 >
 
 export type SyncSanityProductsBody = z.infer<typeof SyncSanityProductsSchema>
-
-export type TogglePaymentProviderBody = z.infer<
-  typeof TogglePaymentProviderSchema
->

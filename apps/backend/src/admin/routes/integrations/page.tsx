@@ -5,7 +5,6 @@ import {
   Container,
   Heading,
   Select,
-  Switch,
   Table,
   Text,
   toast,
@@ -47,11 +46,8 @@ type AdapterStatusRow = {
   }
 }
 
-type PaymentProviderKey = "stripe" | "paypal" | "razorpay"
-
 type IntegrationStatusPayload = {
   adapters?: AdapterStatusRow[]
-  payment_provider_toggles?: Record<PaymentProviderKey, boolean>
   integrations: {
     sanity: {
       configured: boolean
@@ -116,15 +112,6 @@ function adapterStatusLabel(status: AdapterStatusRow["status"]): string {
 }
 
 /**
- * Checks whether an adapter row represents a payment gateway that can be toggled globally.
- */
-function isToggleablePaymentAdapter(
-  id: string
-): id is PaymentProviderKey {
-  return id === "stripe" || id === "paypal" || id === "razorpay"
-}
-
-/**
  * Medusa Admin Integrations page displaying health status & last webhook for all 9 external
  * adapters (Stripe, PayPal, Razorpay, Stripe Tax, Shippo, Resend, Places, Meilisearch, Sanity),
  * plus Sanity catalog sync controls and execution logs.
@@ -137,8 +124,6 @@ const IntegrationsAdminPage = () => {
   const [probing, setProbing] = useState(false)
   const [runningBackfill, setRunningBackfill] = useState(false)
   const [retryingId, setRetryingId] = useState<string | null>(null)
-  const [togglingProvider, setTogglingProvider] =
-    useState<PaymentProviderKey | null>(null)
 
   /**
    * Loads all 9 integration adapter statuses, last webhooks, and filtered logs.
@@ -254,45 +239,8 @@ const IntegrationsAdminPage = () => {
     }
   }
 
-  /**
-   * Enables or disables a payment provider globally across all Medusa regions.
-   */
-  const handleTogglePaymentProvider = async (
-    provider: PaymentProviderKey,
-    enabled: boolean,
-    label: string
-  ) => {
-    setTogglingProvider(provider)
-    try {
-      await adminScienceFetch<{
-        provider: PaymentProviderKey
-        enabled: boolean
-        regions_updated: number
-        payment_provider_toggles: Record<PaymentProviderKey, boolean>
-      }>("/admin/integrations/payment-providers", {
-        method: "POST",
-        body: JSON.stringify({ provider, enabled }),
-      })
-      toast.success(
-        enabled
-          ? `${label} enabled for all regions.`
-          : `${label} disabled for all regions.`
-      )
-      await loadIntegrations(false)
-    } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : `Failed to update ${label} availability`
-      )
-    } finally {
-      setTogglingProvider(null)
-    }
-  }
-
   const sanity = payload?.integrations.sanity
   const adapters = payload?.adapters ?? []
-  const paymentToggles = payload?.payment_provider_toggles
   const logs = payload?.logs ?? []
 
   return (
@@ -335,7 +283,6 @@ const IntegrationsAdminPage = () => {
             <Table.Header>
               <Table.Row>
                 <Table.HeaderCell>Service</Table.HeaderCell>
-                <Table.HeaderCell>Enabled</Table.HeaderCell>
                 <Table.HeaderCell>Status</Table.HeaderCell>
                 <Table.HeaderCell>Last Webhook Received</Table.HeaderCell>
                 <Table.HeaderCell>Timeout &amp; Retries</Table.HeaderCell>
@@ -354,31 +301,6 @@ const IntegrationsAdminPage = () => {
                         {adapter.category}
                       </Text>
                     </div>
-                  </Table.Cell>
-                  <Table.Cell>
-                    {isToggleablePaymentAdapter(adapter.id) ? (
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          checked={Boolean(paymentToggles?.[adapter.id])}
-                          disabled={togglingProvider === adapter.id}
-                          aria-label={`Toggle ${adapter.name} for all regions`}
-                          onCheckedChange={(checked) =>
-                            void handleTogglePaymentProvider(
-                              adapter.id as PaymentProviderKey,
-                              checked,
-                              adapter.name
-                            )
-                          }
-                        />
-                        <Text size="xsmall" className="text-ui-fg-subtle">
-                          {paymentToggles?.[adapter.id] ? "All regions" : "Off"}
-                        </Text>
-                      </div>
-                    ) : (
-                      <Text size="xsmall" className="text-ui-fg-muted">
-                        —
-                      </Text>
-                    )}
                   </Table.Cell>
                   <Table.Cell>
                     <div className="space-y-1">

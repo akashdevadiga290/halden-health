@@ -150,4 +150,50 @@ describe("GET /store/carts/:id/payment-options region & subscription filtering",
         ?.hidden_reason
     ).toMatch(/UPI/i)
   })
+
+  it("returns every globally enabled provider regardless of country when linked on the region", async () => {
+    const container = createMedusaContainer()
+    container.register({
+      [ContainerRegistrationKeys.QUERY]: asValue({
+        async graph() {
+          return {
+            data: [
+              {
+                id: "cart_in_all",
+                currency_code: "inr",
+                region: {
+                  id: "reg_in",
+                  name: "India (Demo)",
+                  currency_code: "inr",
+                  countries: [{ iso_2: "in" }],
+                  payment_providers: [
+                    { id: "pp_stripe_stripe" },
+                    { id: "pp_paypal_paypal" },
+                    { id: "pp_razorpay_razorpay" },
+                  ],
+                },
+                items: [{ id: "li_1", metadata: { purchase_type: "one_time" } }],
+              },
+            ],
+          }
+        },
+      }),
+    })
+
+    const jsonSpy = jest.fn()
+    await getCartPaymentOptions(
+      { scope: container, params: { id: "cart_in_all" } } as unknown as MedusaRequest,
+      { json: jsonSpy, setHeader: jest.fn() } as unknown as MedusaResponse
+    )
+
+    const body = jsonSpy.mock.calls[0][0]
+    expect(body.region_providers).toEqual([
+      "pp_stripe_stripe",
+      "pp_paypal_paypal",
+      "pp_razorpay_razorpay",
+    ])
+    expect(body.methods.map((m: { id: string }) => m.id)).toEqual(
+      expect.arrayContaining(["stripe_card", "paypal_wallet", "razorpay_card"])
+    )
+  })
 })

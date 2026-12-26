@@ -60,6 +60,7 @@ import {
 import {
   AdminIntegrationsListQuerySchema,
   SyncSanityProductsSchema,
+  TogglePaymentProviderSchema,
 } from "./admin/integrations/validators"
 import {
   StoreAutocompleteAddressesSchema,
@@ -731,6 +732,11 @@ export default defineMiddlewares({
       methods: ["POST"],
       matcher: "/admin/integrations/sanity/sync",
       middlewares: [validateAndTransformBody(SyncSanityProductsSchema)],
+    },
+    {
+      methods: ["POST"],
+      matcher: "/admin/integrations/payment-providers",
+      middlewares: [validateAndTransformBody(TogglePaymentProviderSchema)],
     },
     {
       methods: ["POST"],

@@ -9,7 +9,9 @@ import { PaymentMethodPicker } from "@/components/checkout/payment-method-picker
 import type { CheckoutPaymentOption } from "@/components/checkout/types"
 import { cn } from "@/lib/cn"
 import {
+  buildCustomerAuthHeaders,
   fetchSignedInCustomer,
+  readStoredAuthToken,
   signOutCustomerSession,
 } from "@/lib/customer-session"
 import { getBackendUrl, medusa } from "@/lib/medusa"
@@ -340,7 +342,9 @@ export function CheckoutPageClient() {
           targetCartId,
           {
             region_id: matchedRegion.id,
-          }
+          },
+          {},
+          buildCustomerAuthHeaders()
         )
         setLiveCart(updatedCart)
         setActiveRegionId(matchedRegion.id)
@@ -523,20 +527,37 @@ export function CheckoutPageClient() {
         throw new Error(regionSync.error)
       }
 
-      await medusa.store.cart.update(params.targetCartId, {
-        email: email.trim(),
-        shipping_address: {
-          first_name: firstName,
-          last_name: lastName,
-          address_1: effectiveAddress1,
-          address_2: addressLine2.trim() || undefined,
-          city: city.trim(),
-          province: stateProvince.trim() || undefined,
-          postal_code: postcode.trim(),
-          country_code: countryCode.toLowerCase(),
-          phone: phone.trim() || undefined,
+      if (readStoredAuthToken()) {
+        try {
+          await medusa.store.cart.transferCart(
+            params.targetCartId,
+            {},
+            buildCustomerAuthHeaders()
+          )
+        } catch {
+          // Ignore if cart is already attached to this customer or backend lacks cookie session
+        }
+      }
+
+      await medusa.store.cart.update(
+        params.targetCartId,
+        {
+          email: email.trim(),
+          shipping_address: {
+            first_name: firstName,
+            last_name: lastName,
+            address_1: effectiveAddress1,
+            address_2: addressLine2.trim() || undefined,
+            city: city.trim(),
+            province: stateProvince.trim() || undefined,
+            postal_code: postcode.trim(),
+            country_code: countryCode.toLowerCase(),
+            phone: phone.trim() || undefined,
+          },
         },
-      })
+        {},
+        buildCustomerAuthHeaders()
+      )
 
       const cartWithShipping = await ensureCartShippingMethod(params.targetCartId)
       const { payment_collection } =
@@ -814,20 +835,26 @@ export function CheckoutPageClient() {
           setDeliveryError(regionSync.error)
           return
         }
-        await medusa.store.cart.update(cartId, {
-          email: email.trim(),
-          shipping_address: {
-            first_name: fullName.trim().split(/\s+/)[0] || "there",
-            last_name: fullName.trim().split(/\s+/).slice(1).join(" ") || "Customer",
-            address_1: effectiveAddress1,
-            address_2: addressLine2.trim() || undefined,
-            city: city.trim(),
-            province: stateProvince.trim() || undefined,
-            postal_code: postcode.trim(),
-            country_code: countryCode.toLowerCase(),
-            phone: phone.trim() || undefined,
+        await medusa.store.cart.update(
+          cartId,
+          {
+            email: email.trim(),
+            shipping_address: {
+              first_name: fullName.trim().split(/\s+/)[0] || "there",
+              last_name:
+                fullName.trim().split(/\s+/).slice(1).join(" ") || "Customer",
+              address_1: effectiveAddress1,
+              address_2: addressLine2.trim() || undefined,
+              city: city.trim(),
+              province: stateProvince.trim() || undefined,
+              postal_code: postcode.trim(),
+              country_code: countryCode.toLowerCase(),
+              phone: phone.trim() || undefined,
+            },
           },
-        })
+          {},
+          buildCustomerAuthHeaders()
+        )
         await ensureCartShippingMethod(cartId)
       }
       setActiveStep(3)
@@ -994,7 +1021,11 @@ export function CheckoutPageClient() {
           return
         }
 
-        const completed = await medusa.store.cart.complete(cartId)
+        const completed = await medusa.store.cart.complete(
+          cartId,
+          {},
+          buildCustomerAuthHeaders()
+        )
         if (completed.type === "order" && completed.order) {
           resolvedOrderId = completed.order.id
           resolvedDisplayId = completed.order.display_id
@@ -1818,7 +1849,11 @@ export function CheckoutPageClient() {
                       setIsPlacingOrder(true)
                       setPaymentError(null)
                       try {
-                        const completed = await medusa.store.cart.complete(cartId)
+                        const completed = await medusa.store.cart.complete(
+          cartId,
+          {},
+          buildCustomerAuthHeaders()
+        )
                         if (completed.type === "order" && completed.order) {
                           const firstName =
                             fullName.trim().split(/\s+/)[0] || "there"
@@ -1866,7 +1901,11 @@ export function CheckoutPageClient() {
                       setIsPlacingOrder(true)
                       setPaymentError(null)
                       try {
-                        const completed = await medusa.store.cart.complete(cartId)
+                        const completed = await medusa.store.cart.complete(
+          cartId,
+          {},
+          buildCustomerAuthHeaders()
+        )
                         if (completed.type === "order" && completed.order) {
                           const firstName =
                             fullName.trim().split(/\s+/)[0] || "there"

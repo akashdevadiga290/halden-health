@@ -184,6 +184,28 @@ export async function persistCustomerAuthToken(token: string): Promise<void> {
   } catch {
     // Token still remains valid in localStorage as bearer fallback
   }
+
+  if (typeof window !== "undefined") {
+    try {
+      const rawCartId = window.localStorage.getItem("halden_cart_id")
+      const cartId = rawCartId ? (JSON.parse(rawCartId) as unknown) : null
+      if (typeof cartId === "string" && cartId.trim()) {
+        const publishableKey = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
+        await medusa.store.cart.transferCart(
+          cartId.trim(),
+          {},
+          {
+            ...(publishableKey
+              ? { "x-publishable-api-key": publishableKey }
+              : {}),
+            Authorization: `Bearer ${trimmed}`,
+          }
+        )
+      }
+    } catch {
+      // Ignore stale or already-transferred carts during sign-in
+    }
+  }
 }
 
 /**

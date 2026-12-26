@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { buildCustomerAuthHeaders } from "@/lib/customer-session"
 import { getBackendUrl, medusa } from "@/lib/medusa"
 
 export type PurchaseType = "subscription" | "one_time"
@@ -668,22 +669,31 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       try {
         let activeCartId = cartId
         if (!activeCartId) {
-          const { cart } = await medusa.store.cart.create({})
+          const { cart } = await medusa.store.cart.create(
+            {},
+            {},
+            buildCustomerAuthHeaders()
+          )
           activeCartId = cart.id
           setCartId(activeCartId)
           writeStorageJson(CART_ID_STORAGE_KEY, activeCartId)
         }
-        await medusa.store.cart.createLineItem(activeCartId, {
-          variant_id: resolvedVariantId,
-          quantity: quantityToAdd,
-          metadata: {
-            purchase_type: purchaseType,
-            cadence_days: cadenceDays,
-            goal: suggestion.goal,
-            subtitle: suggestion.subtitle,
-            handle: suggestion.handle,
+        await medusa.store.cart.createLineItem(
+          activeCartId,
+          {
+            variant_id: resolvedVariantId,
+            quantity: quantityToAdd,
+            metadata: {
+              purchase_type: purchaseType,
+              cadence_days: cadenceDays,
+              goal: suggestion.goal,
+              subtitle: suggestion.subtitle,
+              handle: suggestion.handle,
+            },
           },
-        })
+          {},
+          buildCustomerAuthHeaders()
+        )
         await syncMedusaCart(activeCartId)
       } catch {
         // Optimistic cart item stays active offline
@@ -737,7 +747,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       try {
         let activeCartId = cartId
         if (!activeCartId) {
-          const { cart } = await medusa.store.cart.create({})
+          const { cart } = await medusa.store.cart.create(
+            {},
+            {},
+            buildCustomerAuthHeaders()
+          )
           activeCartId = cart.id
           setCartId(activeCartId)
           writeStorageJson(CART_ID_STORAGE_KEY, activeCartId)

@@ -1,4 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
+import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { INTEGRATION_MODULE } from "../../../modules/integration"
 import {
   buildSanityStudioDocumentUrl,
@@ -6,6 +7,10 @@ import {
 } from "../../../modules/integration/sanity-client"
 import type IntegrationModuleService from "../../../modules/integration/service"
 import { buildIntegrationsStatusReport } from "../../../modules/integration/status"
+import {
+  PAYMENT_ADAPTER_PROVIDER_IDS,
+  type ToggleablePaymentAdapterId,
+} from "../../../modules/subscription/payment-options"
 import {
   AdminIntegrationsListQuerySchema,
   type AdminIntegrationsListQuery,
@@ -31,20 +36,48 @@ export async function GET(
     ...(query.product_id ? { entity_id: query.product_id } : {}),
   }
 
-  const [logs, count, allSanityLogs, adapters] = await Promise.all([
-    integration.listIntegrationLogs(filters, {
-      take: query.limit,
-      skip: query.offset,
-      order: { synced_at: "DESC" },
-    }),
-    integration
-      .listAndCountIntegrationLogs(filters, { take: 1 })
-      .then(([, c]) => c),
-    integration.listIntegrationLogs({ provider: "sanity" }, { take: 500 }),
-    buildIntegrationsStatusReport(integration, {
-      probe: Boolean(query.probe),
-    }),
-  ])
+  const queryRunner = req.scope.resolve(ContainerRegistrationKeys.QUERY)
+
+  const [logs, count, allSanityLogs, adapters, regionsResult] =
+    await Promise.all([
+      integration.listIntegrationLogs(filters, {
+        take: query.limit,
+        skip: query.offset,
+        order: { synced_at: "DESC" },
+      }),
+      integration
+        .listAndCountIntegrationLogs(filters, { take: 1 })
+        .then(([, c]) => c),
+      integration.listIntegrationLogs({ provider: "sanity" }, { take: 500 }),
+      buildIntegrationsStatusReport(integration, {
+        probe: Boolean(query.probe),
+      }),
+      queryRunner.graph({
+        entity: "region",
+        fields: ["id", "payment_providers.id"],
+      }),
+    ])
+
+  const paymentProviderToggles: Record<ToggleablePaymentAdapterId, boolean> = {
+    stripe: false,
+    paypal: false,
+    razorpay: false,
+  }
+  const regionRows = (regionsResult.data ?? []) as Array<{
+    payment_providers?: Array<{ id?: string | null } | null>
+  }>
+  for (const region of regionRows) {
+    const ids = (region.payment_providers ?? [])
+      .map((p) => p?.id)
+      .filter((id): id is string => Boolean(id))
+    for (const [adapterId, providerId] of Object.entries(
+      PAYMENT_ADAPTER_PROVIDER_IDS
+    ) as Array<[ToggleablePaymentAdapterId, string]>) {
+      if (ids.includes(providerId)) {
+        paymentProviderToggles[adapterId] = true
+      }
+    }
+  }
 
   const counts = {
     success: allSanityLogs.filter((l) => l.status === "success").length,
@@ -56,6 +89,7 @@ export async function GET(
 
   res.json({
     adapters,
+    payment_provider_toggles: paymentProviderToggles,
     integrations: {
       sanity: {
         configured: sanityConfig.configured,

@@ -5,9 +5,14 @@ import {
   createStep,
   createWorkflow,
 } from "@medusajs/framework/workflows-sdk"
+import { updateRegionsWorkflow } from "@medusajs/medusa/core-flows"
+import { INTEGRATION_MODULE } from "../../modules/integration"
+import type IntegrationModuleService from "../../modules/integration/service"
 import {
+  PAYMENT_ADAPTER_PROVIDER_IDS,
   buildCartPaymentOptions,
   type CartPaymentOptionsResult,
+  type ToggleablePaymentAdapterId,
 } from "../../modules/subscription/payment-options"
 
 type CartPaymentOptionsInput = {
@@ -90,5 +95,129 @@ export const getCartPaymentOptionsWorkflow = createWorkflow(
   function (input: CartPaymentOptionsInput) {
     const options = resolveCartPaymentOptionsStep(input)
     return new WorkflowResponse(options)
+  }
+)
+
+type TogglePaymentProviderInput = {
+  provider: ToggleablePaymentAdapterId
+  enabled: boolean
+}
+
+type TogglePaymentProviderResult = {
+  provider: ToggleablePaymentAdapterId
+  provider_id: string
+  enabled: boolean
+  regions_updated: number
+  payment_provider_toggles: Record<ToggleablePaymentAdapterId, boolean>
+}
+
+/**
+ * Step that links or unlinks a payment provider across all Medusa regions and records
+ * an audit entry in the integration log.
+ */
+const togglePaymentProviderStep = createStep(
+  "toggle-payment-provider",
+  async (
+    input: TogglePaymentProviderInput,
+    { container }
+  ): Promise<StepResponse<TogglePaymentProviderResult>> => {
+    const providerId = PAYMENT_ADAPTER_PROVIDER_IDS[input.provider]
+    const query = container.resolve(ContainerRegistrationKeys.QUERY)
+    const integration = container.resolve<IntegrationModuleService>(
+      INTEGRATION_MODULE
+    )
+
+    const { data } = await query.graph({
+      entity: "region",
+      fields: ["id", "name", "payment_providers.id"],
+    })
+
+    const regions = (data ?? []) as Array<{
+      id: string
+      name?: string | null
+      payment_providers?: Array<{ id?: string | null } | null>
+    }>
+    if (regions.length === 0) {
+      throw new MedusaError(
+        MedusaError.Types.NOT_FOUND,
+        "No regions exist to update payment provider availability."
+      )
+    }
+
+    let updatedCount = 0
+    const nextToggles: Record<ToggleablePaymentAdapterId, boolean> = {
+      stripe: false,
+      paypal: false,
+      razorpay: false,
+    }
+
+    for (const region of regions) {
+      const currentIds = Array.from(
+        new Set(
+          (region.payment_providers ?? [])
+            .map((p) => p?.id)
+            .filter((id): id is string => Boolean(id))
+        )
+      )
+      const hasProvider = currentIds.includes(providerId)
+
+      let nextIds = currentIds
+      if (input.enabled && !hasProvider) {
+        nextIds = [...currentIds, providerId]
+      } else if (!input.enabled && hasProvider) {
+        nextIds = currentIds.filter((id) => id !== providerId)
+      }
+
+      if (nextIds.length !== currentIds.length) {
+        await updateRegionsWorkflow(container).run({
+          input: {
+            selector: { id: region.id },
+            update: { payment_providers: nextIds },
+          },
+        })
+        updatedCount += 1
+      }
+
+      for (const [adapterId, id] of Object.entries(
+        PAYMENT_ADAPTER_PROVIDER_IDS
+      ) as Array<[ToggleablePaymentAdapterId, string]>) {
+        if (nextIds.includes(id)) {
+          nextToggles[adapterId] = true
+        }
+      }
+    }
+
+    await integration.createIntegrationLogs({
+      provider: input.provider,
+      operation: "toggle_provider",
+      entity_type: "payment_provider",
+      entity_id: providerId,
+      status: "success",
+      attempts: 1,
+      payload: {
+        enabled: input.enabled,
+        regions_updated: updatedCount,
+      },
+      synced_at: new Date(),
+    })
+
+    return new StepResponse({
+      provider: input.provider,
+      provider_id: providerId,
+      enabled: input.enabled,
+      regions_updated: updatedCount,
+      payment_provider_toggles: nextToggles,
+    })
+  }
+)
+
+/**
+ * Workflow enabling or disabling a payment gateway globally across every Medusa region.
+ */
+export const togglePaymentProviderWorkflow = createWorkflow(
+  "toggle-payment-provider",
+  function (input: TogglePaymentProviderInput) {
+    const result = togglePaymentProviderStep(input)
+    return new WorkflowResponse(result)
   }
 )

@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { buildCustomerAuthHeaders } from "@/lib/customer-session"
-import { getBackendUrl, medusa } from "@/lib/medusa"
+import { getClientApiBaseUrl, medusa } from "@/lib/medusa"
 
 export type PurchaseType = "subscription" | "one_time"
 export type CadenceDays = 30 | 60 | 90
@@ -360,7 +360,7 @@ async function resolveVariantIdForHandle(
   }
   try {
     const res = await fetch(
-      `${getBackendUrl()}/store/products?handle=${encodeURIComponent(handle)}&limit=1&fields=id,*variants.id`,
+      `${getClientApiBaseUrl()}/store/products?handle=${encodeURIComponent(handle)}&limit=1&fields=id,*variants.id`,
       {
         headers: { "x-publishable-api-key": publishableKey },
       }
@@ -418,7 +418,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
-      const response = await fetch(`${getBackendUrl()}/store/safety/check`, {
+      const response = await fetch(`${getClientApiBaseUrl()}/store/safety/check`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -761,7 +761,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           input.billingPlan !== "one_time" &&
           (input.regimenId || input.responseId)
         ) {
-          await fetch(`${getBackendUrl()}/store/carts/${activeCartId}/regimen`, {
+          await fetch(`${getClientApiBaseUrl()}/store/carts/${activeCartId}/regimen`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -860,7 +860,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
       if (cartId && process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY) {
         try {
-          await fetch(`${getBackendUrl()}/store/carts/${cartId}/pricing`, {
+          await fetch(`${getClientApiBaseUrl()}/store/carts/${cartId}/pricing`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -888,7 +888,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
       if (cartId && process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY) {
         try {
-          await fetch(`${getBackendUrl()}/store/carts/${cartId}/pricing`, {
+          await fetch(`${getClientApiBaseUrl()}/store/carts/${cartId}/pricing`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",

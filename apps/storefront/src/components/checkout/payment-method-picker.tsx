@@ -86,6 +86,7 @@ export function PaymentMethodPicker({
       {
         method: "GET",
         headers,
+        credentials: "include",
         cache: "no-store",
       }
     )
